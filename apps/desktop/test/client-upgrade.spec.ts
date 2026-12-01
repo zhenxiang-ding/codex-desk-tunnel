@@ -1,7 +1,13 @@
 import { test, expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
 
-type Refusal = { release: string | null; preparing: number | null };
+type Refusal = {
+  release: string | null;
+  preparing: number | null;
+  service?: string;
+  mismatch?: boolean;
+  error?: string;
+};
 type Step = Record<string, unknown>;
 declare global {
   interface Window {
@@ -14,7 +20,7 @@ declare global {
   }
 }
 
-// The sign-in window of a Windows client 0.3.19, signing in at once to a service of 9.9.9 that refuses it: `refusal`
+// The sign-in window of a Windows client 0.3.19, connecting to a service that refuses it: `refusal`
 // is the installer the service holds and how far it has fetched it, `probe` what it says when asked again.
 async function refusedBy(page: Page, refusal: Refusal, probe: unknown = { status: 'unreachable' }) {
   await page.addInitScript(
@@ -48,7 +54,7 @@ async function refusedBy(page: Page, refusal: Refusal, probe: unknown = { status
               remember: false,
               autoLogin: false,
             },
-            signIn: true,
+            signIn: false,
           }),
           startSignIn: async () => {
             setTimeout(() =>
@@ -96,7 +102,11 @@ async function refusedBy(page: Page, refusal: Refusal, probe: unknown = { status
     [refusal, probe] as const,
   );
   await page.goto('/');
-  await expect(page.getByRole('alert')).toContainText('版本不一致');
+  await expect(page.getByLabel('服务地址')).toHaveValue('wss://service.test/ws');
+  await expect(page.locator('.login-submit')).toHaveText(['连接']);
+  expect(await calls(page)).toEqual([]);
+  await page.getByRole('button', { name: '连接', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText(refusal.error ?? '版本不一致');
 }
 const calls = (page: Page) => page.evaluate(() => window.upgradeTest.calls);
 const progress = (page: Page, step: Step) =>
@@ -176,15 +186,30 @@ test('a service still fetching the installer is asked again until it holds it, a
   expect((await calls(page)).filter(([call]) => call === 'probe')).toHaveLength(1);
 });
 
-test('checking the service from the login form only offers the confirmed target', async ({
-  page,
-}) => {
-  await refusedBy(
-    page,
-    { release: '9.9.9', preparing: null },
-    { status: 'ready', service: '9.9.9' },
-  );
-  await page.getByRole('button', { name: '检查服务端更新' }).click();
-  await expect(page.getByRole('button', { name: '升级服务端到 9.9.10' })).toBeVisible();
-  expect(await calls(page)).toEqual([['probe'], ['service upgrade', true]]);
+for (const [service, first] of [
+  ['0.1.1', '升级服务端'],
+  ['9.9.9', '升级客户端到 9.9.9'],
+]) {
+  test(`login offers ${first} above Connect only after the version refusal`, async ({ page }) => {
+    await refusedBy(page, { service, release: service, preparing: null });
+    const buttons = page.locator('.login-submit');
+    await expect(buttons.first()).toHaveText(first);
+    await expect(buttons.last()).toHaveText('连接');
+    const upgrade = await buttons.first().boundingBox();
+    const connect = await buttons.last().boundingBox();
+    expect(upgrade!.y + upgrade!.height).toBeLessThanOrEqual(connect!.y);
+    await page.getByLabel('服务地址').fill('wss://other.test/ws');
+    await expect(buttons).toHaveText(['连接']);
+    expect(await calls(page)).toEqual([]);
+  });
+}
+
+test('an unsuccessful login with invalid credentials only offers Connect', async ({ page }) => {
+  await refusedBy(page, {
+    mismatch: false,
+    error: '服务凭据不正确',
+    release: null,
+    preparing: null,
+  });
+  await expect(page.locator('.login-submit')).toHaveText(['连接']);
 });

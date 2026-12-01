@@ -170,7 +170,7 @@ export function upgradeService(
         else if (message.state === 'failed')
           end(
             message.detail?.includes('发布页无法访问（403）')
-              ? '旧服务端查询 GitHub 时收到 403。公开仓库可能已用完该 VPS 出口的匿名 API 配额，请稍后再点“检查服务端更新”。'
+              ? '旧服务端查询 GitHub 时收到 403。公开仓库可能已用完该 VPS 出口的匿名 API 配额，请稍后重试升级。'
               : (message.detail ?? '服务端升级失败。'),
           );
         else if (message.state === 'manual')
