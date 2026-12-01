@@ -30,7 +30,13 @@ const {
   writeSync,
 } = require('node:fs');
 const { copyFile, mkdtemp, readFile, stat, writeFile } = require('node:fs/promises');
-const { gitBranch, localBranches, switchBranch } = require('./git-branch.cjs');
+const {
+  gitBranch,
+  localBranches,
+  switchBranch,
+  gitDiff,
+  addWorktree,
+} = require('./git-branch.cjs');
 const fileLinks = require('./file-links.cjs');
 const { asOnDisk } = require('./disk-path.cjs');
 const { openLog } = require('./client-log.cjs');
@@ -254,6 +260,10 @@ handle('devtools:open', (event) => {
   event.sender.openDevTools({ mode: 'detach' });
 });
 handle('git:branch', (_event, directory) => gitBranch(directory));
+handle('git:worktree', (_event, directory, destination, branch) =>
+  addWorktree(directory, destination, branch),
+);
+handle('git:diff', (_event, directory) => gitDiff(directory));
 handle('git:branches', (_event, directory) => localBranches(directory));
 handle('git:switch', (_event, directory, branch) => switchBranch(directory, branch));
 // The file panel: this computer's files, and over SFTP those of the service and of the user's other computers

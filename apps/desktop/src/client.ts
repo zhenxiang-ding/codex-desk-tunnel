@@ -44,6 +44,7 @@ type DataMessage = Extract<
       | 'usage.summary'
       | 'usage.page'
       | 'session.stats'
+      | 'codex.command.state'
       | 'codex.skills.state'
       | 'codex.models.state'
       | 'codex.settings.state'
@@ -61,6 +62,9 @@ type Replies = {
   'usage.summary': 'usage.summary';
   'usage.query': 'usage.page';
   'session.stats': 'session.stats';
+  'codex.command.start': 'codex.command.state';
+  'codex.command.view': 'codex.command.state';
+  'codex.command.input': 'codex.command.state';
   'codex.skills.get': 'codex.skills.state';
   'codex.models.get': 'codex.models.state';
   'codex.settings.get': 'codex.settings.state';
@@ -103,6 +107,7 @@ export class RequestInterruptedError extends Error {
       'quota.watch',
       'session.stats',
       'settings.get',
+      'codex.command.view',
       'codex.skills.get',
       'codex.models.get',
       'codex.settings.get',
@@ -608,6 +613,7 @@ export class ProxyClient {
         message.type === 'usage.summary' ||
         message.type === 'usage.page' ||
         message.type === 'session.stats' ||
+        message.type === 'codex.command.state' ||
         message.type === 'codex.skills.state' ||
         message.type === 'codex.models.state' ||
         message.type === 'codex.settings.state' ||

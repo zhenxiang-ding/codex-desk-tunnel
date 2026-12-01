@@ -98,7 +98,7 @@ import type { BarMenu } from './TitleBar.tsx';
 import IdleReminder from './IdleReminder.tsx';
 import { CxdtDialog } from './CxdtDialog.tsx';
 import { SetupTokenDialog } from './SetupTokenDialog.tsx';
-import { IconButton, Menu } from './ui.tsx';
+import { IconButton, Menu, Modal } from './ui.tsx';
 import type { MenuItem, MenuPosition } from './ui.tsx';
 
 // The notes of every version so far are read only when asked for, and stay out of what the window starts with.
@@ -272,9 +272,15 @@ export function App({
   }, []);
   // Opening a session in cxdt found it not installed (`{}`), or of another release (`installed`).
   const [cxdtNeeded, setCxdtNeeded] = useState<{ installed?: string } | null>(null);
-  const [codexSession, setCodexSession] = useState<{ session: Session; command?: string } | null>(
-    null,
-  );
+  const [codexSession, setCodexSession] = useState<{ session: Session } | null>(null);
+  const [worktree, setWorktree] = useState<{
+    session: Session;
+    path: string;
+    branch: string;
+    created?: boolean;
+    error?: string;
+  } | null>(null);
+  const [resumeQuery, setResumeQuery] = useState<string | null>(null);
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
   const [createOpen, setCreateOpen] = useState(false);
@@ -2193,34 +2199,37 @@ export function App({
                 }}
               />
             )}
-            {codexMode && selected?.activeRun?.surface === 'terminal' && host.terminalClient && (
-              <div className="elsewhere-bar">
-                <button
-                  type="button"
-                  className="button"
-                  disabled={!connected || busy}
-                  onClick={() => setCodexSession({ session: selected })}
-                >
-                  返回 Codex 终端
-                </button>
-                <button
-                  type="button"
-                  className="button"
-                  disabled={!connected || busy}
-                  onClick={() =>
-                    void act(async () => {
-                      await client.request({
-                        type: 'terminal.close',
-                        sessionId: selected.id,
-                        terminalId: selected.activeRun!.id,
-                      });
-                    })
-                  }
-                >
-                  结束终端
-                </button>
-              </div>
-            )}
+            {codexMode &&
+              selected?.activeRun?.surface === 'terminal' &&
+              !selected.activeRun.codexCommand &&
+              host.terminalClient && (
+                <div className="elsewhere-bar">
+                  <button
+                    type="button"
+                    className="button"
+                    disabled={!connected || busy}
+                    onClick={() => setCodexSession({ session: selected })}
+                  >
+                    返回 Codex 终端
+                  </button>
+                  <button
+                    type="button"
+                    className="button"
+                    disabled={!connected || busy}
+                    onClick={() =>
+                      void act(async () => {
+                        await client.request({
+                          type: 'terminal.close',
+                          sessionId: selected.id,
+                          terminalId: selected.activeRun!.id,
+                        });
+                      })
+                    }
+                  >
+                    结束终端
+                  </button>
+                </div>
+              )}
             {codexMode && signedOut && selected && (
               <button className="button" onClick={() => open('settings', 'account')}>
                 登录 Codex
@@ -2228,14 +2237,41 @@ export function App({
             )}
             {selected && (!away || remote) && (
               <Composer
-                openCodexCommand={
-                  host.terminalClient
-                    ? (command) => setCodexSession({ session: selected, command })
-                    : undefined
-                }
-                codexAction={(name) => {
-                  if (name === 'rename') setRenameSession(selected);
-                  else if (name === 'usage') open('settings', 'account');
+                codexAction={(name, args) => {
+                  if (name === 'resume') {
+                    const found =
+                      args && state.sessions.find((row) => row.id === args || row.title === args);
+                    if (found) show(found.id);
+                    else setResumeQuery(args ?? '');
+                  } else if (name === 'delete') setDeleteSession(selected);
+                  else if (name === 'worktree')
+                    setWorktree({ session: selected, path: '', branch: '' });
+                  else if (name === 'fork') void fork(selected);
+                  else if (name === 'quit') {
+                    client.update({ selectedId: null });
+                    visit({ ...place, page: 'chat', sessionId: null });
+                  } else if (name === 'cd') {
+                    if (args)
+                      void act(async () => {
+                        await client.request({
+                          type: 'session.move',
+                          sessionId: selected.id,
+                          projectPath: args,
+                        });
+                      });
+                    else void takeOver(selected);
+                  } else if (name === 'theme') open('settings', 'appearance');
+                  else if (name === 'rename') {
+                    if (args)
+                      void act(async () => {
+                        await client.request({
+                          type: 'session.rename',
+                          sessionId: selected.id,
+                          title: args,
+                        });
+                      });
+                    else setRenameSession(selected);
+                  } else if (name === 'usage') open('settings', 'account');
                   else if (name === 'config') open('settings', 'claude');
                   else if (name === 'export')
                     void act(async () => {
@@ -2376,6 +2412,101 @@ export function App({
           }}
         />
       )}
+      {worktree && (
+        <Modal
+          title="在新工作树继续"
+          onClose={() => {
+            if (!busy) setWorktree(null);
+          }}
+        >
+          <form
+            className="dialog-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void act(async () => {
+                let created = worktree.created;
+                try {
+                  if (!created) {
+                    await window.desktop!.addWorktree(
+                      worktree.session.projectPath,
+                      worktree.path,
+                      worktree.branch,
+                    );
+                    created = true;
+                  }
+                  const reply = await client.request({
+                    type: 'session.fork',
+                    sessionId: worktree.session.id,
+                    projectPath: worktree.path,
+                  });
+                  if (reply.sessionId) show(reply.sessionId);
+                  setWorktree(null);
+                } catch (e) {
+                  setWorktree({
+                    ...worktree,
+                    created,
+                    error: (created ? '工作树已创建。' : '') + (e as Error).message,
+                  });
+                }
+              });
+            }}
+          >
+            <label>
+              新分支
+              <input
+                required
+                value={worktree.branch}
+                disabled={busy || worktree.created}
+                onChange={(e) => setWorktree({ ...worktree, branch: e.target.value })}
+              />
+            </label>
+            <label>
+              新工作树的绝对路径
+              <input
+                required
+                value={worktree.path}
+                disabled={busy || worktree.created}
+                onChange={(e) => setWorktree({ ...worktree, path: e.target.value })}
+              />
+            </label>
+            {worktree.error && <p role="alert">{worktree.error}</p>}
+            <button className="button" disabled={busy}>
+              {worktree.created ? '继续创建会话' : '创建工作树并继续'}
+            </button>
+          </form>
+        </Modal>
+      )}
+      {resumeQuery !== null && (
+        <Modal title="继续历史会话" onClose={() => setResumeQuery(null)}>
+          <input
+            className="field"
+            aria-label="查找历史会话"
+            value={resumeQuery}
+            onChange={(e) => setResumeQuery(e.target.value)}
+          />
+          <div className="codex-skills">
+            {state.sessions
+              .filter((row) =>
+                (row.title + ' ' + row.projectPath + ' ' + row.id)
+                  .toLowerCase()
+                  .includes(resumeQuery.toLowerCase()),
+              )
+              .map((row) => (
+                <button
+                  type="button"
+                  key={row.id}
+                  onClick={() => {
+                    setResumeQuery(null);
+                    show(row.id);
+                  }}
+                >
+                  <strong>{row.title}</strong>
+                  <small>{row.projectPath}</small>
+                </button>
+              ))}
+          </div>
+        </Modal>
+      )}
       {deleteSession && (
         <DeleteSessionDialog
           session={deleteSession}
@@ -2437,7 +2568,6 @@ export function App({
           <CodexTerminal
             client={client}
             session={codexSession.session}
-            command={codexSession.command}
             close={() => setCodexSession(null)}
           />
         </Suspense>

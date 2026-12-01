@@ -701,6 +701,7 @@ export class SessionStore {
     native: boolean,
     place: { device: Device; projectPath?: string },
     beforeSequence?: number,
+    codexThread?: string,
   ): Session {
     const { session: source } = this.get(sourceId);
     const now = new Date().toISOString();
@@ -712,6 +713,7 @@ export class SessionStore {
       projectPath: place.projectPath ?? source.projectPath,
       autoTitle: false,
       // Claude Code forks a session beside it, in the directory it works in.
+      codexGoal: undefined,
       nativeRoot: native
         ? (source.nativeRoot ?? source.id)
         : this.rootFor(place.device, place.projectPath ?? source.projectPath),
@@ -739,6 +741,7 @@ export class SessionStore {
         const copy: SessionEvent = { ...event, sessionId: id, sequence: index + 1, payload };
         insert.run(id, copy.sequence, copy.runId, JSON.stringify(copy));
       });
+      if (codexThread) this.bindCodexThread(id, codexThread);
       this.database.exec('COMMIT');
     } catch (error) {
       this.database.exec('ROLLBACK');
@@ -852,6 +855,8 @@ export class SessionStore {
       !(payload.type === 'codex.usage' && payload.contextOnly)
     )
       session.updatedAt = event.createdAt;
+    if (payload.type === 'native.notice' && payload.codexGoal !== undefined)
+      session.codexGoal = payload.codexGoal;
     if (payload.type === 'run.status')
       session.activeRun = terminalStatuses.has(payload.status)
         ? null
@@ -862,6 +867,7 @@ export class SessionStore {
             ...(payload.surface ? { surface: payload.surface } : {}),
             ...(payload.waiting ? { waiting: payload.waiting } : {}),
             ...(payload.activity ? { activity: payload.activity } : {}),
+            ...(payload.codexCommand ? { codexCommand: payload.codexCommand } : {}),
           };
     this.database.exec('BEGIN');
     try {

@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import {
   codexTokensSchema,
+  codexGoalSchema,
+  describeCodexGoal,
   type EventPayload,
   type TerminalActivity,
 } from '@cc-desk-tunnel/protocol';
@@ -138,15 +140,21 @@ export function codexTerminalEvents(
         break;
       }
       case 'thread/goal/updated': {
+        const parsed = codexGoalSchema.safeParse(p.goal);
+        if (!parsed.success) break;
         const next = p.goal.status + '\n' + p.goal.objective;
         if (next !== goal)
-          emit({ type: 'native.notice', text: `目标（${p.goal.status}）· ${p.goal.objective}` });
+          emit({
+            type: 'native.notice',
+            text: describeCodexGoal(parsed.data),
+            codexGoal: parsed.data,
+          });
         goal = next;
         break;
       }
       case 'thread/goal/cleared':
         goal = undefined;
-        emit({ type: 'native.notice', text: '已清除会话目标。' });
+        emit({ type: 'native.notice', text: describeCodexGoal(null), codexGoal: null });
         break;
       case 'thread/tokenUsage/updated': {
         const total = codexTokensSchema.safeParse(p.tokenUsage?.total);

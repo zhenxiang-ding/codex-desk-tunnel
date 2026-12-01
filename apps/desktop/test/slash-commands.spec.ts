@@ -48,7 +48,7 @@ async function open(page: Page, codex = false) {
         send({
           type: 'ready',
           protocolVersion: PROTOCOL_VERSION,
-          version: codex ? '0.1.15' : '0.0.1',
+          version: codex ? '0.1.16' : '0.0.1',
           ...(codex && { accountProvider: 'codex' }),
           connectionId,
           adapter: 'claude-code',
@@ -82,6 +82,21 @@ async function open(page: Page, codex = false) {
             },
           ],
         });
+      if (message.type.startsWith('codex.command.')) {
+        if (message.type !== 'codex.command.view')
+          sent.push(message.command ?? message.key ?? message.type);
+        if (message.type !== 'codex.command.finish')
+          send({
+            type: 'codex.command.state',
+            requestId: message.requestId,
+            interactionId: connectionId,
+            lines: ['Plugins', 'Browse plugins'],
+            revision: 1,
+            active: false,
+            finished: false,
+            submitted: true,
+          });
+      }
       if (message.type === 'message.send') {
         sent.push(message.text);
         if (codex) {
@@ -139,11 +154,41 @@ test('Codex goals can be reopened, resumed and cleared without opening or stoppi
   const panel = page.getByRole('dialog', { name: '会话目标' });
   await panel.getByRole('button', { name: /继续目标/ }).click();
   await expect(panel.getByRole('button', { name: '暂停目标' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '目标', exact: true })).toHaveClass(/goal-present/);
   await panel.getByRole('button', { name: '关闭' }).click();
   await page.getByRole('button', { name: '目标', exact: true }).click();
   await panel.getByRole('button', { name: /清除目标/ }).click();
   await expect(panel.getByRole('status')).toHaveText('当前会话没有目标。');
+  await panel.getByRole('button', { name: '关闭' }).click();
+  await expect(page.getByText('当前会话没有目标。', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '目标', exact: true })).not.toHaveClass(
+    /goal-present/,
+  );
   expect(sent).toEqual(['/goal', '/goal resume', '/goal', '/goal clear']);
+});
+test('Codex commands run from the composer and keep secondary interaction in the chat', async ({
+  page,
+}) => {
+  const sent = await open(page, true);
+  await box(page).fill('/');
+  await expect(
+    menu(page).getByRole('option', { name: /Codex CLI 中打开|VPS 上的完整命令菜单/ }),
+  ).toHaveCount(0);
+  await box(page).fill('/cwd');
+  await box(page).press('Enter');
+  await expect(page.locator('.codex-command-result')).toContainText('工作');
+  await box(page).fill('/plugins');
+  await box(page).press('Enter');
+  const panel = page.getByRole('region', { name: '/plugins 命令操作' });
+  await expect(panel.getByLabel('命令输出')).toContainText('Browse plugins');
+  await panel.getByRole('button', { name: '↓' }).click();
+  await panel.getByRole('button', { name: '确认' }).click();
+  await panel.getByRole('button', { name: '收起' }).click();
+  expect(sent).toEqual(['/plugins', 'down', 'enter']);
+  await box(page).fill('/zzzz');
+  await box(page).press('Enter');
+  await expect(page.getByRole('alert')).toContainText('无法识别命令');
+  expect(sent).toEqual(['/plugins', 'down', 'enter']);
 });
 const menu = (page: Page) => page.getByRole('listbox', { name: '会话命令' });
 // Each option's name, without its argument hint and its description.

@@ -1,5 +1,5 @@
 // Public commands of the Linux release pinned in scripts/install-linux.sh.
-// The native picker handles account/model service tiers, feature gates and newer CLI versions.
+// Model service tiers are added from the connected service. Codex enforces its account and feature gates.
 const descriptions: Record<string, string> = {
   model: '选择模型和推理强度',
   presets: '运行或保存常用提示与命令',
@@ -54,16 +54,22 @@ const descriptions: Record<string, string> = {
   apps: '管理应用',
   plugins: '浏览插件',
   logout: '退出 Codex 账号',
-  quit: '退出原生终端',
-  exit: '退出原生终端',
+  quit: '离开当前会话',
+  exit: '离开当前会话',
   feedback: '提交反馈或保存日志',
   ps: '列出后台终端',
   stop: '停止后台终端',
-  clear: '清空终端并开始新会话',
+  clear: '开始新的空白会话',
   subagents: '切换子代理',
 };
 export const codexCommandPrefix = /^\/(?:[a-z][\w-]*)?$/i;
-const aliases: Record<string, string> = { remote: 'rc', cwd: 'pwd', pet: 'pets', clean: 'stop' };
+const aliases: Record<string, string> = {
+  permission: 'permissions',
+  remote: 'rc',
+  cwd: 'pwd',
+  pet: 'pets',
+  clean: 'stop',
+};
 export function codexCommands(query: string, tiers: { name: string; description?: string }[] = []) {
   const entries = Object.entries(descriptions);
   const tiersByName = new Map<string, string>();

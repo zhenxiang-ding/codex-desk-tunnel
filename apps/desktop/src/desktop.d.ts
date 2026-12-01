@@ -44,6 +44,8 @@ declare global {
       openDevTools: () => Promise<void>;
       saveImage: (type: string, bytes: Uint8Array) => Promise<string>;
       // The branch a project's working tree is on, or null outside a repository.
+      addWorktree: (directory: string, destination: string, branch: string) => Promise<string>;
+      gitDiff: (path: string) => Promise<string>;
       gitBranches: (path: string) => Promise<string[]>;
       switchGitBranch: (path: string, branch: string) => Promise<string | null>;
       gitBranch: (path: string) => Promise<string | null>;

@@ -28,6 +28,9 @@ contextBridge.exposeInMainWorld('desktop', {
   openFolder: (directory) => ipcRenderer.invoke('folder:open', directory),
   openLogs: () => ipcRenderer.invoke('log:open'),
   openDevTools: () => ipcRenderer.invoke('devtools:open'),
+  addWorktree: (directory, destination, branch) =>
+    ipcRenderer.invoke('git:worktree', directory, destination, branch),
+  gitDiff: (directory) => ipcRenderer.invoke('git:diff', directory),
   gitBranches: (directory) => ipcRenderer.invoke('git:branches', directory),
   switchGitBranch: (directory, branch) => ipcRenderer.invoke('git:switch', directory, branch),
   gitBranch: (directory) => ipcRenderer.invoke('git:branch', directory),

@@ -202,6 +202,11 @@ export function transcript(events: SessionEvent[]): TranscriptItem[] {
     // mark from the first to the boundary. A status that is no longer compacting says nothing; sessions recorded
     // earlier hold it as the word "status".
     if (payload.type === 'native.notice') {
+      if (
+        payload.codexGoal !== undefined ||
+        ['当前会话没有目标。', '当前对话没有目标。', '已清除会话目标。'].includes(payload.text)
+      )
+        continue;
       if (payload.text === 'compacting') {
         if (compacting?.runId !== runId) {
           compacting = { kind: 'compact', id: `compact-${sequence}`, runId, at };

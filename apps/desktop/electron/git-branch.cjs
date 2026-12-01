@@ -66,4 +66,26 @@ async function switchBranch(directory, branch) {
   return gitBranch(directory);
 }
 
-module.exports = { gitBranch, localBranches, switchBranch };
+async function gitDiff(directory) {
+  const options = ['diff', '--no-ext-diff', '--no-textconv', '--no-color'];
+  const staged = await git(directory, [...options, '--cached', '--']);
+  const working = await git(directory, [...options, '--']);
+  return [staged && '已暂存\n' + staged, working && '工作区\n' + working]
+    .filter(Boolean)
+    .join('\n');
+}
+
+async function addWorktree(directory, destination, branch) {
+  if (
+    typeof destination !== 'string' ||
+    !path.isAbsolute(destination) ||
+    !branch ||
+    branch.startsWith('-')
+  )
+    throw Error('请填写新工作树的绝对路径及分支名称。');
+  await git(directory, ['check-ref-format', '--branch', branch]);
+  await git(directory, ['worktree', 'add', '-b', branch, '--', destination, 'HEAD']);
+  return destination;
+}
+
+module.exports = { gitBranch, localBranches, switchBranch, gitDiff, addWorktree };

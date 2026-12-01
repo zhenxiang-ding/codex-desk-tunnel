@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline';
 import {
   codexTokensSchema,
   codexGoalSchema,
+  describeCodexGoal,
   parseGoalAction,
   type GoalAction,
   resolveCodexPermissions,
@@ -119,17 +120,9 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
     const key = JSON.stringify(goal);
     if (key === previousGoal) return;
     previousGoal = key;
-    const labels = {
-      active: '执行中',
-      paused: '已暂停',
-      blocked: '受阻',
-      usageLimited: '已达用量上限',
-      budgetLimited: '已达预算',
-      complete: '已完成',
-    };
     emit({
       type: 'native.notice',
-      text: goal ? `目标（${labels[goal.status]}）· ${goal.objective}` : '当前会话没有目标。',
+      text: describeCodexGoal(goal),
       codexGoal: goal,
     });
   }

@@ -1,3 +1,4 @@
+import { CodexCommandView } from './codex-command-view.ts';
 import { codexTerminalBridge } from './codex-terminal-bridge.ts';
 import { codexTerminalEvents } from './codex-terminal-events.ts';
 import { randomUUID, createHash, timingSafeEqual } from 'node:crypto';
@@ -202,6 +203,9 @@ export type Run = {
   stats: ReturnType<typeof inOrder>;
 };
 type Terminal = {
+  commandView?: CodexCommandView;
+  commandDevice?: string;
+  commandFinished?: boolean;
   runtime?: 'codex';
   id: string;
   sessionId: string;
@@ -714,8 +718,21 @@ export function createProxyServer(options: ServerOptions) {
       if (run.open.text.length >= OPEN_LIMIT) settle(run);
       return;
     }
+    if (payload.type === 'native.notice' && payload.codexGoal !== undefined) {
+      const previous = store.get(run.sessionId).session.codexGoal,
+        next = payload.codexGoal;
+      if (
+        (previous === null && next === null) ||
+        (previous &&
+          next &&
+          previous.objective === next.objective &&
+          previous.status === next.status)
+      )
+        return;
+    }
     settle(run);
     record(run.sessionId, run.id, payload);
+    if (payload.type === 'native.notice' && payload.codexGoal !== undefined) updated(run.sessionId);
     if (payload.type === 'native.title' && store.get(run.sessionId).session.autoTitle)
       broadcast({
         type: 'session.updated',
@@ -1141,6 +1158,8 @@ export function createProxyServer(options: ServerOptions) {
     const terminal = terminals.get(command.sessionId);
     if (!terminal || terminal.id !== command.terminalId)
       throw new DomainError('terminal_inactive', '终端已结束。');
+    if (terminal.commandView)
+      throw new DomainError('command_active', '请通过对话中的命令操作面板管理此次交互。');
     if (terminal.owner !== peer && (terminal.owner || terminal.device !== peer.device?.id))
       throw new DomainError('not_owner', '终端属于另一连接。');
     if (command.keepRunning && terminal.runtime === 'codex') {
@@ -1152,11 +1171,18 @@ export function createProxyServer(options: ServerOptions) {
     await terminal.process?.close();
   }
   // The terminal occupies its session like a run does, so other connections see it as busy.
-  async function openTerminal(peer: Peer, command: CommandOf<'terminal.open'>, session: Session) {
+  async function openTerminal(
+    peer: Peer,
+    command: CommandOf<'terminal.open'>,
+    session: Session,
+    slash?: string,
+  ) {
     if (!options.claude) throw new DomainError('native_unavailable', '离线模拟不启动终端。');
     const running = terminals.get(command.sessionId);
     const runtime = command.runtime ?? options.terminalRuntime;
     if (running?.process) {
+      if (slash || running.commandView)
+        throw new DomainError('command_active', '会话已有交互在运行，请返回当前操作。');
       if (running.runtime !== runtime)
         throw new DomainError('terminal_busy', '这个会话已打开另一种终端，请先退出它。');
       return attachTerminal(peer, running, command);
@@ -1194,6 +1220,22 @@ export function createProxyServer(options: ServerOptions) {
         transcript: new TerminalTranscript((payload, at) => terminalEvent(current, payload, at)),
       },
     };
+    if (slash) {
+      current.commandDevice = deviceOf(peer).id;
+      current.owner = undefined;
+      current.commandView = new CodexCommandView(
+        slash,
+        (data) => current.process?.write(data),
+        (result) => {
+          if (current.continued.activity !== 'idle' || !current.process || current.process.closing)
+            return;
+          current.commandFinished = true;
+          emit(current, { type: 'native.notice', text: slash + '\n' + result });
+          track(current.process.close());
+        },
+      );
+    }
+    const commandLabel = slash ? { codexCommand: slash.split(' ', 1)[0] } : {};
     terminals.set(current.sessionId, current);
     let bridge: Awaited<ReturnType<typeof codexTerminalBridge>> | undefined;
     try {
@@ -1267,11 +1309,15 @@ export function createProxyServer(options: ServerOptions) {
               status: 'running',
               surface: 'terminal',
               activity,
+              ...commandLabel,
               connectionId: peer.id,
             });
           },
         );
-        bridge = await codexTerminalBridge(codex, observe);
+        bridge = await codexTerminalBridge(codex, (line, fromCli) => {
+          current.commandView?.observe(line, fromCli);
+          observe(line, fromCli);
+        });
       }
       if (closing || peer.socket.readyState !== WebSocket.OPEN)
         throw new Error('Connection closed');
@@ -1291,34 +1337,43 @@ export function createProxyServer(options: ServerOptions) {
           rows: command.rows,
           env: bridge?.env ?? terminalEnvironment(options.claude, process.env, reach),
           status: codex ? undefined : (activity) => void heardTerminal(current, false, activity),
-          screen: {
-            detached: () => {
-              if (current.owner)
-                send(current.owner, {
-                  type: 'terminal.detached',
-                  sessionId: current.sessionId,
-                  terminalId: current.id,
-                  reason: 'stalled',
-                });
-              if (current.runtime === 'codex') {
-                current.owner = undefined;
-                current.process?.detach();
-              } else detachTerminal(current);
-            },
-          },
+          screen: slash
+            ? undefined
+            : {
+                detached: () => {
+                  if (current.owner)
+                    send(current.owner, {
+                      type: 'terminal.detached',
+                      sessionId: current.sessionId,
+                      terminalId: current.id,
+                      reason: 'stalled',
+                    });
+                  if (current.runtime === 'codex') {
+                    current.owner = undefined;
+                    current.process?.detach();
+                  } else detachTerminal(current);
+                },
+              },
         },
-        (data, bytes) =>
+        (data, bytes) => {
+          if (current.commandView) {
+            current.commandView.output(data);
+            current.process?.acknowledge(bytes);
+            return;
+          }
           current.owner &&
-          send(current.owner, {
-            type: 'terminal.data',
-            sessionId: current.sessionId,
-            terminalId: current.id,
-            data,
-            bytes,
-          }),
+            send(current.owner, {
+              type: 'terminal.data',
+              sessionId: current.sessionId,
+              terminalId: current.id,
+              data,
+              bytes,
+            });
+        },
         async (exitCode) => {
           if (terminals.get(current.sessionId) !== current) return;
           bridge?.close();
+          current.commandView?.dispose();
           settle(current);
           clearTimeout(current.idle);
           if (!codex) {
@@ -1346,7 +1401,7 @@ export function createProxyServer(options: ServerOptions) {
           }
           record(current.sessionId, current.id, {
             type: 'run.status',
-            status: codex && exitCode !== 0 ? 'failed' : 'completed',
+            status: codex && exitCode !== 0 && !current.commandFinished ? 'failed' : 'completed',
             surface: 'terminal',
             connectionId: peer.id,
           });
@@ -1368,6 +1423,7 @@ export function createProxyServer(options: ServerOptions) {
         status: 'running',
         surface: 'terminal',
         activity: current.continued.activity,
+        ...commandLabel,
         connectionId: peer.id,
       });
       updated(command.sessionId);
@@ -1379,8 +1435,15 @@ export function createProxyServer(options: ServerOptions) {
         );
         watchFile(current.continued.statusPath, { interval: 1000 }, () => terminalStatus(current));
       }
-      send(peer, { type: 'terminal.opened', sessionId: command.sessionId, terminalId: current.id });
+      if (!slash)
+        send(peer, {
+          type: 'terminal.opened',
+          sessionId: command.sessionId,
+          terminalId: current.id,
+        });
+      return current;
     } catch {
+      current.commandView?.dispose();
       bridge?.close();
       await current.process?.close();
       if (!current.process) {
@@ -1663,9 +1726,15 @@ export function createProxyServer(options: ServerOptions) {
     const title = `${session.title.slice(0, 116)}（分叉）`;
     let id: string = randomUUID();
     let resumable = false;
+    let codexFork: string | undefined;
     mutations.set(command.sessionId, 'session');
     try {
-      if (options.claude && store.hasNativeContext(command.sessionId)) {
+      const sourceThread = codexAccount && store.codexThread(command.sessionId);
+      if (codexAccount && sourceThread && !before) {
+        const cwd = join(store.directory, 'codex', id);
+        mkdirSync(cwd, { recursive: true, mode: 0o700 });
+        codexFork = await codexAccount.forkThread(sourceThread, cwd);
+      } else if (options.claude && store.hasNativeContext(command.sessionId)) {
         const dir = nativeDirectory(store.directory, nativeRoot(command.sessionId));
         if (!command.beforeMessageId) {
           id = (await forkSession(command.sessionId, { dir, title })).sessionId;
@@ -1696,6 +1765,7 @@ export function createProxyServer(options: ServerOptions) {
         resumable,
         place,
         before,
+        codexFork,
       );
       broadcast({ type: 'session.updated', session: created });
       announceProjects();
@@ -2157,6 +2227,82 @@ export function createProxyServer(options: ServerOptions) {
       case 'session.status':
         await readStatus(peer, command);
         return command.sessionId;
+      case 'codex.command.start': {
+        if (!codexAccount) throw new DomainError('codex_unavailable', '当前服务未启用 Codex。');
+        const current = await openTerminal(
+          peer,
+          { ...command, type: 'terminal.open', runtime: 'codex', cols: 100, rows: 32 },
+          session,
+          command.command,
+        );
+        if (!current?.commandView) throw new DomainError('command_inactive', '命令未启动。');
+        send(peer, {
+          type: 'codex.command.state',
+          requestId: command.requestId,
+          interactionId: current.id,
+          ...current.commandView.state(),
+          active: false,
+          finished: false,
+        });
+        return session.id;
+      }
+      case 'codex.command.view':
+      case 'codex.command.input':
+      case 'codex.command.reply':
+      case 'codex.command.finish': {
+        const current = terminals.get(session.id);
+        if (!current?.commandView || current.id !== command.interactionId) {
+          if (command.type !== 'codex.command.view')
+            throw new DomainError('command_inactive', '该命令已结束。');
+          send(peer, {
+            type: 'codex.command.state',
+            requestId: command.requestId,
+            interactionId: command.interactionId,
+            lines: [],
+            revision: 0,
+            submitted: true,
+            active: false,
+            finished: true,
+          });
+          return session.id;
+        }
+        if (deviceOf(peer).id !== current.commandDevice)
+          throw new DomainError('not_owner', '请在发起这条命令的设备上继续操作。');
+        const active = current.commandView.working || current.continued.activity !== 'idle';
+        if (command.type === 'codex.command.reply') {
+          if (active || !current.commandView.readyForReply)
+            throw new DomainError(
+              'command_busy',
+              'Codex 正在处理命令或等待选择，请展开命令操作面板。',
+            );
+          current.commandView.reply(command.text);
+          return session.id;
+        }
+        if (command.type === 'codex.command.finish') {
+          if (command.onlyAtPrompt && !current.commandView.readyForReply)
+            throw new DomainError('command_busy', '请先完成当前命令的选择，或在面板中结束交互。');
+          if (active) throw new DomainError('run_active', '任务尚在运行，可以收起面板并稍后返回。');
+          if (current.commandView.settling)
+            throw new DomainError('command_busy', '命令仍在处理上一次输入，请稍后重试。');
+          current.commandFinished = true;
+          await current.process?.close();
+          return session.id;
+        }
+        if (command.type === 'codex.command.input') {
+          if (current.commandView.state().revision !== command.revision)
+            throw new DomainError('command_changed', '选项已更新，请查看后再操作。');
+          current.commandView.input(command.key, command.value);
+        }
+        send(peer, {
+          type: 'codex.command.state',
+          requestId: command.requestId,
+          interactionId: current.id,
+          ...current.commandView.state(),
+          active,
+          finished: false,
+        });
+        return session.id;
+      }
       case 'terminal.close':
         await closeTerminal(peer, command);
         return command.sessionId;

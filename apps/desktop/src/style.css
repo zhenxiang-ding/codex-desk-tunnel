@@ -2531,6 +2531,50 @@ details[open] > summary > .fold-chevron {
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.codex-command-result {
+  max-height: 30vh;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+.composer-toolbar .goal-present {
+  color: var(--accent);
+  border-color: currentColor;
+  font-weight: 600;
+}
+.codex-command-panel {
+  background: var(--panel);
+  color: inherit;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 14px;
+}
+.codex-command-panel header,
+.codex-command-panel form,
+.command-keys {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.codex-command-panel header {
+  justify-content: space-between;
+}
+.codex-command-panel pre {
+  max-height: min(32vh, 22rem);
+  overflow: auto;
+  font-size: 13px;
+}
+.codex-command-panel .button {
+  min-height: 28px;
+  padding: 2px 9px;
+}
+.codex-command-panel form {
+  margin-top: 8px;
+}
+.codex-command-panel input {
+  flex: 1;
+  min-width: 8rem;
+}
 .composer-area {
   position: relative;
   padding: 6px 28px 22px;

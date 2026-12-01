@@ -10,6 +10,17 @@ export const codexGoalSchema = z.object({
   status: z.enum(['active', 'paused', 'blocked', 'usageLimited', 'budgetLimited', 'complete']),
 });
 export type CodexGoal = z.infer<typeof codexGoalSchema>;
+export function describeCodexGoal(goal: CodexGoal | null) {
+  const status = {
+    active: '执行中',
+    paused: '已暂停',
+    blocked: '受阻',
+    usageLimited: '已达用量上限',
+    budgetLimited: '已达预算',
+    complete: '已完成',
+  };
+  return goal ? `目标（${status[goal.status]}）· ${goal.objective}` : '当前会话没有目标。';
+}
 export type GoalAction =
   { kind: 'get' | 'resume' | 'pause' | 'clear' } | { kind: 'set'; objective: string };
 export function parseGoalAction(text: string): GoalAction | undefined {
@@ -503,6 +514,7 @@ export const eventPayloadSchema = z.discriminatedUnion('type', [
     surface: z.enum(['chat', 'terminal']).optional(),
     waiting: waitingSchema.optional(),
     activity: terminalActivitySchema.optional(),
+    codexCommand: z.string().optional(),
     reason: z.string().optional(),
   }),
   z.object({ type: z.literal('text.delta'), messageId: id, text: z.string() }),
@@ -721,6 +733,7 @@ export const sessionSchema = z.object({
   model: z.string().trim().min(1).max(200).nullable().default(null),
   effort: effortSchema.nullable().default(null),
   codex: codexChoiceSchema.optional(),
+  codexGoal: codexGoalSchema.nullable().optional(),
   // The directory on the service that Claude Code works in, under its native/ folder: the one of the session's
   // project, which all sessions of the project share. A fork keeps it from the session it was forked from.
   // Sessions from before projects had one leave it out and work in a directory named after themselves.
@@ -759,6 +772,7 @@ export const sessionSchema = z.object({
       surface: z.enum(['chat', 'terminal']).optional(),
       waiting: waitingSchema.optional(),
       activity: terminalActivitySchema.optional(),
+      codexCommand: z.string().optional(),
     })
     .nullable(),
 });
@@ -880,6 +894,67 @@ export const commandSchema = z.discriminatedUnion('type', [
     .strict(),
   z.object({ type: z.literal('account.cancel'), ...request }).strict(),
   z.object({ type: z.literal('account.logout'), ...request }).strict(),
+  z
+    .object({
+      type: z.literal('codex.command.start'),
+      ...request,
+      sessionId: id,
+      command: z
+        .string()
+        .max(2000)
+        .regex(/^\/[a-z][\w-]*(?: +[^\x00-\x1f\x7f-\x9f]+)?$/i),
+    })
+    .strict(),
+  z
+    .object({ type: z.literal('codex.command.view'), ...request, sessionId: id, interactionId: id })
+    .strict(),
+  z
+    .object({
+      type: z.literal('codex.command.input'),
+      ...request,
+      sessionId: id,
+      interactionId: id,
+      revision: z.number().int().nonnegative(),
+      key: z.enum([
+        'up',
+        'down',
+        'left',
+        'right',
+        'enter',
+        'back',
+        'tab',
+        'space',
+        'backspace',
+        'pageUp',
+        'pageDown',
+        'text',
+      ]),
+      value: z
+        .string()
+        .min(1)
+        .max(2000)
+        .regex(/^[^\x00-\x1f\x7f-\x9f]+$/u)
+        .optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('codex.command.reply'),
+      ...request,
+      sessionId: id,
+      interactionId: id,
+      text: z.string().min(1).max(16000),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('codex.command.finish'),
+      ...request,
+      sessionId: id,
+      interactionId: id,
+      onlyAtPrompt: z.literal(true).optional(),
+    })
+    .strict(),
   z.object({ type: z.literal('codex.skills.get'), sessionId: id, ...request }).strict(),
   z.object({ type: z.literal('codex.models.get'), ...request }).strict(),
   z.object({ type: z.literal('codex.settings.get'), ...request }).strict(),
@@ -1282,6 +1357,16 @@ export const serverMessageSchema = z.discriminatedUnion('type', [
     models: z.array(codexModelSchema),
     defaults: codexConfigSchema,
     supportsSessionServiceTier: z.boolean().optional(),
+  }),
+  z.object({
+    type: z.literal('codex.command.state'),
+    requestId: id,
+    interactionId: id,
+    lines: z.array(z.string()),
+    revision: z.number().int().nonnegative(),
+    submitted: z.boolean(),
+    finished: z.boolean(),
+    active: z.boolean(),
   }),
   z.object({
     type: z.literal('codex.skills.state'),

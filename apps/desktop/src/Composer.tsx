@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ArrowUp, Folder, Play, Plus, RefreshCw, Shrink, Square, SquareSlash } from 'lucide-react';
-import { isWindowsPath, skillMention } from '@cc-desk-tunnel/protocol';
+import { describeCodexGoal, isWindowsPath, skillMention } from '@cc-desk-tunnel/protocol';
 import type {
   AccountQuota,
   CodexModel,
@@ -15,10 +15,13 @@ import type {
 import { codexCommandPrefix, codexCommands, parseCodexCommand } from './codex-commands.ts';
 import { isNewer } from './paths.ts';
 import CodexSkillPicker from './CodexSkillPicker.tsx';
+import CodexCommandPanel from './CodexCommandPanel.tsx';
+import { copyText } from './copy.tsx';
+import { transcript } from './transcript.ts';
 import { CodexSettings } from './CodexSettings.tsx';
 import { Modal } from './ui.tsx';
 import { slashCommands } from './commands.ts';
-import { CodexToolbar } from './CodexToolbar.tsx';
+import { CodexToolbar, approvalLabels } from './CodexToolbar.tsx';
 import type { ProxyClient } from './client.ts';
 import ProjectBranch from './ProjectBranch.tsx';
 import ComposerControls from './ComposerControls.tsx';
@@ -37,7 +40,6 @@ export default function Composer({
   projectName,
   chooseProject,
   localProject,
-  openCodexCommand,
   codexAction,
   draft,
   setDraft,
@@ -73,8 +75,22 @@ export default function Composer({
   projectName: string | null;
   // Opens the list of projects the session can be moved to; absent while it cannot be moved.
   localProject: boolean;
-  openCodexCommand?: (command: string) => void;
-  codexAction: (name: 'config' | 'usage' | 'rename' | 'export' | 'new') => void;
+  codexAction: (
+    name:
+      | 'config'
+      | 'usage'
+      | 'rename'
+      | 'export'
+      | 'new'
+      | 'worktree'
+      | 'fork'
+      | 'resume'
+      | 'delete'
+      | 'cd'
+      | 'theme'
+      | 'quit',
+    args?: string,
+  ) => void;
   chooseProject?: (position: MenuPosition) => void;
   draft: string;
   setDraft: (text: string) => void;
@@ -199,6 +215,10 @@ export default function Composer({
     sequence: number;
   } | null>(null);
   const [panel, setPanel] = useState<'skills' | 'memories' | 'goal' | null>(null);
+  const [interaction, setInteraction] = useState<{ id: string; name: string } | null>(null);
+  const [commandResult, setCommandResult] = useState('');
+  const [commandBusy, setCommandBusy] = useState(false);
+  const openingCommand = useRef(false);
   const [objective, setObjective] = useState('');
   const supportsGoals = codex && !!client.state.service && !isNewer('0.1.15', client.state.service);
   const goalDuringRun =
@@ -206,7 +226,12 @@ export default function Composer({
   const notice = client.state.events[session.id]?.findLast(
     ({ payload }) => payload.type === 'native.notice' && payload.codexGoal !== undefined,
   )?.payload;
-  const goal = notice?.type === 'native.notice' ? notice.codexGoal : undefined;
+  const goal =
+    session.codexGoal !== undefined
+      ? session.codexGoal
+      : notice?.type === 'native.notice'
+        ? notice.codexGoal
+        : undefined;
   async function goalAction(text: string) {
     if (!supportsGoals) {
       setSlashError('请先将服务端升级到 0.1.15，以便在对话中管理 Codex 目标。');
@@ -229,89 +254,219 @@ export default function Composer({
     setSlashError('');
     setCommandMenu(null);
     setObjective('');
+    setInteraction(null);
+    setCommandResult('');
   }, [session.id]);
-  function dispatchCommand(text: string) {
+  const commandRun =
+    session.activeRun?.codexCommand && session.activeRun.activity === 'idle' && connected && !busy
+      ? session.activeRun
+      : undefined;
+  function dispatchCommand(text: string, released = false) {
     const command = parseCodexCommand(text);
     if (!command && text !== '/') return false;
     const name = command?.name,
       args = command?.args;
     setSlashOpen(false);
     setSlashError('');
+    setCommandResult('');
+    if (!name) {
+      setSlashOpen(true);
+      return true;
+    }
+    if (commandRun && !released) {
+      void client
+        .request({
+          type: 'codex.command.finish',
+          sessionId: session.id,
+          interactionId: commandRun.id,
+          onlyAtPrompt: true,
+        })
+        .then(
+          () => {
+            if (shown.current === session.id) {
+              setInteraction(null);
+              dispatchCommand(text, true);
+            }
+          },
+          (e) => {
+            if (shown.current === session.id) setSlashError(e.message);
+          },
+        );
+      return true;
+    }
     if (name === 'goal') {
       void goalAction(text).then((accepted) => {
         if (accepted) setDraft('');
       });
       return true;
+    } else if (args && name === 'permissions') {
+      const requested = args.toLowerCase().replace(/[ _]+/g, '-');
+      const preset = (Object.keys(approvalLabels) as (keyof typeof approvalLabels)[]).find(
+        (p) => p === requested,
+      );
+      if (!preset) {
+        setSlashError('可选审批模式：' + Object.values(approvalLabels).join('、'));
+        return true;
+      }
+      if (
+        preset === 'full-access' &&
+        !window.confirm('允许此会话完全访问文件和网络，并停止请求审批？')
+      )
+        return true;
+      void configure({ codex: { approval: preset } });
+    } else if (args && name === 'model') {
+      const [model, effort, ...extra] = args.trim().split(/\s+/);
+      void client
+        .fetch({ type: 'codex.models.get' })
+        .then(async (result) => {
+          if (shown.current !== session.id) return;
+          const selected = result.models.find((m) => m.model === model);
+          if (
+            !selected ||
+            extra.length ||
+            (effort &&
+              !selected.supportedReasoningEfforts?.some((e) => e.reasoningEffort === effort))
+          )
+            throw Error('模型或推理强度不可用。输入 /model 查看本账号的选项。');
+          await configure({ codex: { model, effort: effort ?? null, serviceTier: null } });
+        })
+        .catch((e) => {
+          if (shown.current === session.id) setSlashError(e.message);
+        });
     } else if (!args && (name === 'permissions' || name === 'model')) {
       setCommandMenu((v) => ({
         name: name === 'permissions' ? 'approval' : 'model',
         sequence: (v?.sequence ?? 0) + 1,
       }));
-    } else if (!args && name === 'compact' && canCompact) {
-      compact();
-      return true;
-    } else if (
-      !args &&
-      name === 'skills' &&
-      window.desktop &&
-      !/^0\.1\.[0-8]$/.test(client.state.service ?? '')
-    ) {
+    } else if (name === 'compact' && !args) {
+      if (canCompact) compact();
+      else setSlashError('当前会话还没有可压缩的上下文。');
+    } else if (!args && name === 'skills' && window.desktop) {
       setPanel('skills');
     } else if (!args && name === 'memories' && window.desktop) {
       setPanel('memories');
-    } else if (
-      !args &&
-      (name === 'config' ||
-        name === 'rename' ||
-        name === 'usage' ||
+    } else if (name === 'worktree' && localProject && window.desktop && !args) {
+      codexAction('worktree');
+    } else if (name === 'logout' && !args && window.desktop) {
+      if (!window.confirm('退出 VPS 上的 Codex 账号？')) return true;
+      void client.request({ type: 'account.logout' }).catch((e) => setSlashError(e.message));
+    } else if (name === 'diff' && !args && localProject && window.desktop) {
+      void window.desktop.gitDiff(session.projectPath).then(
+        (result) => {
+          if (shown.current === session.id)
+            setCommandResult(result || '工作区和暂存区都没有改动。');
+        },
+        (e) => {
+          if (shown.current === session.id) setSlashError(e.message);
+        },
+      );
+    } else if (name === 'pwd' && !args) {
+      setCommandResult(session.projectPath);
+    } else if (name === 'copy' && !args) {
+      const reply = transcript(client.state.events[session.id] ?? []).findLast(
+        (item) => item.kind === 'assistant',
+      );
+      if (reply?.kind === 'assistant')
+        void copyText(reply.text).then(
+          () => setCommandResult('已复制最近一条回复。'),
+          (e) => setSlashError(e.message),
+        );
+      else setSlashError('当前会话还没有可复制的回复。');
+    } else if (name === 'mention' && window.desktop && !args) {
+      void window.desktop.chooseFiles().then((paths) => {
+        if (shown.current === session.id) attach(paths);
+      });
+    } else if (name === 'clear' && !args) codexAction('new');
+    else if ((name === 'quit' || name === 'exit') && !args) codexAction('quit');
+    else if (
+      (name === 'usage' ||
+        name === 'config' ||
+        name === 'theme' ||
+        name === 'fork' ||
         name === 'export' ||
+        name === 'delete' ||
         name === 'new') &&
-      window.desktop
-    ) {
+      !args
+    )
       codexAction(name);
-    } else if (openCodexCommand) {
-      openCodexCommand(command?.text ?? '/');
+    else if (name === 'rename' || name === 'cd' || name === 'resume') codexAction(name, args);
+    else if (serviceTiers.some((t) => t.name.toLowerCase() === name) && !args) {
+      const tier = serviceTiers.find((t) => t.name.toLowerCase() === name)!;
+      void configure({
+        codex: { serviceTier: session.codex?.serviceTier === tier.id ? 'default' : tier.id },
+      });
     } else {
-      setSlashError('此命令使用 VPS 上的原生 Codex 界面，请从桌面客户端打开。');
+      if (!codexCommands('', serviceTiers).some((row) => row.name === name)) {
+        setSlashError('无法识别命令 /' + name + '。输入 / 可查看命令列表。');
+        return true;
+      }
+      if (!client.state.service || isNewer('0.1.16', client.state.service)) {
+        setSlashError('请升级服务端到 0.1.16 或更高版本，以便在对话中执行这条命令。');
+        return true;
+      }
+      if (openingCommand.current) return true;
+      openingCommand.current = true;
+      setCommandBusy(true);
+      void client
+        .fetch({
+          type: 'codex.command.start',
+          sessionId: session.id,
+          command: '/' + name + (args ? ' ' + args : ''),
+        })
+        .then(
+          (r) => {
+            if (shown.current !== session.id) return;
+            setInteraction({ id: r.interactionId, name: '/' + name });
+            setDraft('');
+          },
+          (e) => {
+            if (shown.current === session.id) setSlashError(e.message);
+          },
+        )
+        .finally(() => {
+          openingCommand.current = false;
+          setCommandBusy(false);
+        });
       return true;
     }
     setDraft('');
     return true;
   }
   function submit() {
+    if (commandRun && !tooLong) {
+      if (dispatchCommand(draft)) return;
+      void client
+        .request({
+          type: 'codex.command.reply',
+          sessionId: session.id,
+          interactionId: commandRun.id,
+          text: draft,
+        })
+        .then(
+          () => {
+            if (shown.current === session.id) setDraft('');
+          },
+          (e) => {
+            if (shown.current === session.id) setSlashError(e.message);
+          },
+        );
+      return;
+    }
     if (tooLong || (inputDisabled && !(goalDuringRun && parseCodexCommand(draft)?.name === 'goal')))
       return;
     if (codex && dispatchCommand(draft)) return;
     send();
   }
   const shownItems: typeof items = codex
-    ? [
-        ...codexCommands(typed, serviceTiers).map(({ name, description }) => ({
-          key: name,
-          title: '/' + name,
-          icon: <SquareSlash />,
-          detail: description,
-          disabled: inputDisabled && !(goalDuringRun && name === 'goal'),
-          fill: undefined,
-          run: () => dispatchCommand('/' + name),
-        })),
-        ...(openCodexCommand && typed.toLowerCase() !== 'goal'
-          ? [
-              {
-                key: 'native-picker',
-                title: typed ? '在 Codex CLI 中打开 /' + typed : '查看 VPS 上的完整命令菜单',
-                icon: <SquareSlash />,
-                detail: '包含模型档位、预设和当前启用的功能',
-                disabled: inputDisabled,
-                run: () => {
-                  setDraft('');
-                  setSlashOpen(false);
-                  openCodexCommand(typed ? '/' + typed : '/');
-                },
-              },
-            ]
-          : []),
-      ]
+    ? codexCommands(typed, serviceTiers).map(({ name, description }) => ({
+        key: name,
+        title: '/' + name,
+        icon: <SquareSlash />,
+        detail: description,
+        disabled:
+          commandBusy || (inputDisabled && !commandRun && !(goalDuringRun && name === 'goal')),
+        run: () => dispatchCommand('/' + name),
+      }))
     : items;
   const menuShown = native && slashOpen && shownItems.length > 0;
   const at =
@@ -357,12 +512,36 @@ export default function Composer({
   }
   return (
     <div className="composer-area">
+      {commandResult && (
+        <pre className="codex-command-result" role="status">
+          {commandResult}
+        </pre>
+      )}
+      {interaction && (
+        <CodexCommandPanel
+          key={interaction.id}
+          client={client}
+          sessionId={session.id}
+          interactionId={interaction.id}
+          name={interaction.name}
+          hide={() => setInteraction(null)}
+        />
+      )}
+      {!interaction && session.activeRun?.codexCommand && (
+        <button
+          className="button"
+          type="button"
+          onClick={() =>
+            setInteraction({ id: session.activeRun!.id, name: session.activeRun!.codexCommand! })
+          }
+        >
+          继续操作 {session.activeRun.codexCommand}
+        </button>
+      )}
       {slashError && panel !== 'goal' && <p role="alert">{slashError}</p>}
       {panel === 'goal' && (
         <Modal title="会话目标" onClose={() => setPanel(null)}>
-          <p role="status">
-            {notice?.type === 'native.notice' ? notice.text : '正在读取当前目标…'}
-          </p>
+          <p role="status">{goal !== undefined ? describeCodexGoal(goal) : '正在读取当前目标…'}</p>
           {slashError && <p role="alert">{slashError}</p>}
           <form
             className="dialog-form"
@@ -434,18 +613,6 @@ export default function Composer({
       {panel === 'memories' && (
         <Modal title="Codex 记忆" onClose={() => setPanel(null)}>
           <CodexSettings client={client} section="memories" />
-          {openCodexCommand && (
-            <button
-              type="button"
-              className="button"
-              onClick={() => {
-                setPanel(null);
-                openCodexCommand('/memories');
-              }}
-            >
-              打开原生记忆菜单
-            </button>
-          )}
         </Modal>
       )}
       {menuShown && (
@@ -520,12 +687,14 @@ export default function Composer({
           ref={input}
           windows={isWindowsPath(session.projectPath)}
           placeholder={
-            session.activeRun?.surface === 'terminal'
-              ? '会话在终端中打开，结束终端后可以在这里接着聊'
-              : '随心输入…'
+            session.activeRun?.codexCommand
+              ? '继续对话，或展开命令操作'
+              : session.activeRun?.surface === 'terminal'
+                ? '会话在终端中打开，结束终端后可以在这里接着聊'
+                : '随心输入…'
           }
           value={draft}
-          disabled={inputDisabled && !goalDuringRun}
+          disabled={inputDisabled && !goalDuringRun && !commandRun}
           onChange={(text) => {
             setDraft(text);
             setSlashOpen(native && (codex ? codexCommandPrefix : slashDraft).test(text));
@@ -559,10 +728,7 @@ export default function Composer({
             if (menuShown && event.key === 'Tab' && !event.shiftKey) {
               event.preventDefault();
               const command =
-                shownItems[at].fill ??
-                (codex && shownItems[at].key !== 'native-picker'
-                  ? '/' + shownItems[at].key + ' '
-                  : undefined);
+                shownItems[at].fill ?? (codex ? '/' + shownItems[at].key + ' ' : undefined);
               if (command) fill(command);
               return;
             }
@@ -587,12 +753,17 @@ export default function Composer({
               <Plus />
             </IconButton>
           )}
-          {supportsGoals && (goal || goalDuringRun) && (
+          {supportsGoals && (
             <button
               type="button"
-              className="button"
+              className={goal ? 'button goal-present' : 'button'}
+              aria-expanded={panel === 'goal'}
+              title={goal ? describeCodexGoal(goal) : '查看或设置目标'}
               disabled={!connected}
-              onClick={() => void goalAction('/goal')}
+              onClick={() => {
+                if (session.activeRun && !goalDuringRun) setPanel('goal');
+                else void goalAction('/goal');
+              }}
             >
               目标
             </button>
@@ -676,7 +847,9 @@ export default function Composer({
                 disabled={
                   !draft.trim() ||
                   tooLong ||
-                  (inputDisabled && !(goalDuringRun && parseCodexCommand(draft)?.name === 'goal'))
+                  (inputDisabled &&
+                    !commandRun &&
+                    !(goalDuringRun && parseCodexCommand(draft)?.name === 'goal'))
                 }
               >
                 <ArrowUp />

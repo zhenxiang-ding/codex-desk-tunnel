@@ -163,6 +163,18 @@ export class CodexAccount {
     }>('thread/read', { threadId, includeTurns: false });
     return thread.id === threadId ? thread : undefined;
   }
+  async forkThread(threadId: string, cwd: string) {
+    await this.start();
+    const { thread } = await this.rpc<{ thread: { id: string } }>('thread/fork', {
+      threadId,
+      cwd,
+      excludeTurns: true,
+    });
+    if (!/^[\da-f-]{36}$/i.test(thread.id) || thread.id === threadId)
+      throw Error('Codex 返回的分叉无效。');
+    await this.rpc('thread/unsubscribe', { threadId: thread.id }).catch(() => {});
+    return thread.id;
+  }
   async summarizeThread(threadId: string) {
     await this.start();
     await this.rpc('thread/resume', { threadId, excludeTurns: true });
