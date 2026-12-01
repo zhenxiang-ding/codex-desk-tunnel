@@ -114,7 +114,22 @@ CAPABILITY
   [[ "$live" != busy ]] || fail "服务有任务正在执行，请等任务结束后重试。"
   if [[ "$state" = disabled ]]; then settings apply >/dev/null; fi
   if [[ "$live" = enabled ]]; then echo "已确认运行中的服务启用了更新。"; return 0; fi
-  bash "$root/deploy/manage.sh" restart || fail "更新配置已写入；请执行 sudo codex-desk-tunnel restart 让它生效。"
+  # A managed checkout may only leave the config and compose file at $root.
+  # Restart exactly the service we used for both checks above.
+  "${dc[@]}" restart proxy || fail "无法重启项目 $PROJECT_NAME 的 proxy 服务。"
+  local container status deadline=$((SECONDS + 120))
+  container="$("${dc[@]}" ps -q proxy)"
+  [[ -n "$container" ]] || fail "重启后未找到项目 $PROJECT_NAME 的 proxy 容器。"
+  while :; do
+    status="$(docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$container")"
+    case "$status" in
+      'running healthy'|'running none') break ;;
+      'running starting'|'restarting '*) ;;
+      *) fail "proxy 容器重启后状态异常：$status" ;;
+    esac
+    (( SECONDS < deadline )) || fail "等待 proxy 容器恢复健康超时。"
+    sleep 2
+  done
   live="$(capability)" || fail "服务重启后未能验证更新能力。"
   [[ "$live" = enabled ]] || fail "该服务重启后仍未提供更新。请核对上方项目和端口，以及部署的 PROXY_ADAPTER（原生服务应为 claude-code）。"
   echo "Codex 服务已启用 GitHub 发布更新，可以从客户端检查更新。"

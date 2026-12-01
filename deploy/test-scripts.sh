@@ -34,7 +34,9 @@ case "$1 $2" in
     [[ "$*" != *'{{.Id}}'* ]] || echo "sha256:${*: -1}"
     exit ;;
   'image rm') exit 0 ;;
-  'inspect '*) echo healthy; exit ;;
+  'inspect '*)
+    if [[ "$*" = *'.State.Status'* ]]; then echo 'running healthy'; else echo healthy; fi
+    exit ;;
 esac
 case " $* " in
   *' proxy node - '*)
@@ -87,8 +89,8 @@ CONFIG
 manage() { bash "$DEPLOYED/deploy/manage.sh" "$@"; }
 image() { sed -n "s/^PROXY_IMAGE='\(.*\)'$/\1/p" "$PROXY_DEPLOY_CONFIG"; }
 
-# Exercise the public bootstrap against an already installed version. Only its
-# existing restart action is needed, and no release or image is fetched.
+# Exercise the public bootstrap with the managed scripts outside the original
+# checkout. The existing deployment can restart with its Compose config alone.
 (
   deployment 0.1.12
   mkdir -p "$TEMP/platform"
@@ -101,11 +103,12 @@ image() { sed -n "s/^PROXY_IMAGE='\(.*\)'$/\1/p" "$PROXY_DEPLOY_CONFIG"; }
   file="$TEMP/data/config/service.env"
   printf "PROXY_TERMINAL_RUNTIME='codex'\nPROXY_RELEASE_REPO='none'\nPROXY_TOKEN='private-fixture'\n" > "$file"
   chmod 600 "$file"
+  mv "$DEPLOYED/deploy/manage.sh" "$TEMP/saved-manage.sh"
   bash "$DEPLOYED/deploy/install.sh" enable-updates > "$TEMP/repair.log"
   grep -Fxq "PROXY_RELEASE_REPO='zhenxiang-ding/codex-desk-tunnel'" "$file"
   grep -Fxq "PROXY_TOKEN='private-fixture'" "$file"
   if grep -q private-fixture "$TEMP/repair.log"; then exit 1; fi
-  grep -q ' restart' "$MOCK_LOG"
+  grep -Fqx "compose --env-file $PROXY_DEPLOY_CONFIG -p cc-desk-tunnel-deadbeef -f $DEPLOYED/deploy/compose.yml restart proxy" "$MOCK_LOG"
   : > "$MOCK_LOG"
   bash "$DEPLOYED/deploy/install.sh" enable-updates > /dev/null
   if grep -q ' restart' "$MOCK_LOG"; then exit 1; fi
@@ -122,6 +125,7 @@ image() { sed -n "s/^PROXY_IMAGE='\(.*\)'$/\1/p" "$PROXY_DEPLOY_CONFIG"; }
   if bash "$DEPLOYED/deploy/install.sh" enable-updates > /dev/null 2>&1; then exit 1; fi
   grep -Fxq "PROXY_RELEASE_REPO='none'" "$file"
   if grep -q ' restart' "$MOCK_LOG"; then exit 1; fi
+  mv "$TEMP/saved-manage.sh" "$DEPLOYED/deploy/manage.sh"
   echo "PROXY_TERMINAL_RUNTIME='codex'" >> "$file"
   bash "$DEPLOYED/deploy/install.sh" setup < /dev/null > /dev/null
   grep -Fxq "PROXY_RELEASE_REPO='none'" "$file"
