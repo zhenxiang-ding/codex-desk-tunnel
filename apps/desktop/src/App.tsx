@@ -1573,8 +1573,8 @@ export function App({
   ];
   const pendingUpdate =
     upgrading.text ??
-    (upgrade || behind
-      ? `客户端可升级到 ${upgrade ?? behind}`
+    (upgrade || behind || githubClient
+      ? `客户端可升级到 ${upgrade ?? behind ?? githubClient}`
       : update && ['available', 'manual', 'installing', 'restarting'].includes(update.state)
         ? (serviceUpdate?.label ?? null)
         : null);
@@ -1869,11 +1869,7 @@ export function App({
           if (narrow() && page === 'chat') changeSide(true);
         }}
         schedules={host.schedules}
-        update={
-          host.serviceManagement
-            ? (pendingUpdate ?? (connected && codexMode ? '客户端与服务端更新' : null))
-            : null
-        }
+        update={host.serviceManagement ? pendingUpdate : null}
         openUpdate={(position) => setMenu({ kind: 'update', ...position })}
         openSettings={(position) =>
           narrow()

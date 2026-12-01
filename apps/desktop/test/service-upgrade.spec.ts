@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { PROTOCOL_VERSION } from '@cc-desk-tunnel/protocol';
-import type { Session } from '@cc-desk-tunnel/protocol';
+import type { ServiceUpdate, Session } from '@cc-desk-tunnel/protocol';
 
 const now = new Date().toISOString();
 const session = (title: string, activeRun: Session['activeRun'] = null): Session => ({
@@ -20,10 +20,17 @@ const session = (title: string, activeRun: Session['activeRun'] = null): Session
 const run = { id: randomUUID(), connectionId: randomUUID(), status: 'running' as const };
 
 // A service of `version` that offers 9.9.9, with these sessions; what it was asked to install is kept.
-async function connect(page: Page, version: string, sessions: Session[]) {
+async function connect(
+  page: Page,
+  version: string,
+  sessions: Session[],
+  initialUpdate: ServiceUpdate = { state: 'available', latest: '9.9.9' },
+) {
   const installs: { force?: boolean }[] = [];
+  let publish!: (update: ServiceUpdate) => void;
   await page.routeWebSocket('ws://127.0.0.1:18898/ws', (route) => {
     const send = (value: unknown) => route.send(JSON.stringify(value));
+    publish = (update) => send({ type: 'service.update', ...update });
     route.onMessage((raw) => {
       const message = JSON.parse(String(raw));
       if (message.type === 'device') return;
@@ -34,9 +41,10 @@ async function connect(page: Page, version: string, sessions: Session[]) {
           version,
           connectionId: randomUUID(),
           adapter: 'claude-code',
+          accountProvider: 'codex',
           projects: [],
           sessions,
-          update: { state: 'available', latest: '9.9.9', checkedAt: Date.now() },
+          update: { ...initialUpdate, checkedAt: Date.now() },
         });
       if (message.type === 'service.update.install') installs.push(message);
       send({ type: 'response', requestId: message.requestId, ok: true });
@@ -49,8 +57,20 @@ async function connect(page: Page, version: string, sessions: Session[]) {
     .fill('test-only-upgrade-token-with-enough-length');
   await page.getByRole('button', { name: '连接', exact: true }).click();
   await expect(page.locator('.session-row')).toHaveCount(sessions.length);
-  return installs;
+  return { installs, publish };
 }
+
+test('the signed-in Codex update button follows availability', async ({ page }) => {
+  const { publish } = await connect(page, '0.1.13', [session('已连接')], { state: 'idle' });
+  const button = page
+    .getByRole('navigation', { name: '页面' })
+    .getByRole('button', { name: '更新', exact: true });
+  await expect(button).toHaveCount(0);
+  publish({ state: 'available', latest: '9.9.9' });
+  await expect(button).toBeVisible();
+  publish({ state: 'idle' });
+  await expect(button).toHaveCount(0);
+});
 // Opens the update menu, takes the upgrade and answers its question yes; resolves to the question.
 async function upgrade(page: Page) {
   await page.getByRole('button', { name: '更新' }).click();
@@ -67,7 +87,7 @@ async function upgrade(page: Page) {
 test('an upgrade goes ahead past open terminals at rest and background tasks, and says they end', async ({
   page,
 }) => {
-  const installs = await connect(page, '0.3.15', [
+  const { installs } = await connect(page, '0.3.15', [
     session('空闲的会话'),
     session('终端开着', { ...run, surface: 'terminal', activity: 'idle' }),
     session('等后台任务', { ...run, waiting: 'background' }),
@@ -85,7 +105,7 @@ test('an upgrade goes ahead past open terminals at rest and background tasks, an
 test('sessions at work are named, and the upgrade goes past them only when forced', async ({
   page,
 }) => {
-  const installs = await connect(page, '0.3.15', [
+  const { installs } = await connect(page, '0.3.15', [
     session('在回答', run),
     session('终端在跑', { ...run, surface: 'terminal', activity: 'working' }),
   ]);
