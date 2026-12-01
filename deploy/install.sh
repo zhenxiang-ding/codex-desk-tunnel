@@ -34,28 +34,89 @@ create_managed_checkout() (
 # Keep this in the bootstrap so an installed service can enable its own updater
 # without first checking out a new tag or rebuilding its image.
 enable_updates() (
-  local root="$1" mode="$2" config="${PROXY_DEPLOY_CONFIG:-$1/.local/docker.env}" file repo_line
+  local root="$1" mode="$2" config="${PROXY_DEPLOY_CONFIG:-$1/.local/docker.env}" state live
   [[ -f "$config" ]] || fail "找不到已有部署的 docker.env，请检查 CC_DESK_TUNNEL_DIR。"
   source "$config"
-  file="$DATA_DIR/config/service.env"
-  if ! grep -Fxq "PROXY_TERMINAL_RUNTIME='codex'" "$file"; then
-    [[ "$mode" = offer ]] && return 0
-    fail "此部署没有旧版 Codex 安装器的运行时配置，请核对部署目录。"
-  fi
-  repo_line="PROXY_RELEASE_REPO='none'"
-  if ! grep -Fxq "$repo_line" "$file"; then
-    [[ "$mode" = offer ]] || echo "此部署未使用旧版的关闭设置，无需迁移。"
-    return 0
-  fi
+  local dc=(docker compose --env-file "$config" -p "$PROJECT_NAME" -f "${PROXY_COMPOSE_FILE:-$root/deploy/compose.yml}")
+  # Parse the same mounted file as Node's --env-file. Do not source it as root.
+  settings() {
+    "${dc[@]}" exec -T -w /app proxy node - "$1" /data/config/service.env <<'SETTINGS'
+const fs = require('node:fs');
+const { parseEnv } = require('node:util');
+const [action, file] = process.argv.slice(2);
+const text = fs.readFileSync(file, 'utf8');
+const env = parseEnv(text);
+if (env.PROXY_TERMINAL_RUNTIME !== 'codex') console.log('other');
+else if (process.env.PROXY_RELEASE_REPO === 'none') console.log('override');
+else if (env.PROXY_RELEASE_REPO !== 'none') console.log('configured');
+else if (action !== 'apply') console.log('disabled');
+else {
+  // Replace the disabled assignments only, preserving other keys and comments.
+  const repo = 'zhenxiang-ding/codex-desk-tunnel';
+  const next = text.replace(/^([ \t]*(?:export[ \t]+)?PROXY_RELEASE_REPO[ \t]*=[ \t]*)(?:'none'|"none"|none)(?=[ \t]*(?:#.*)?\r?$)/gm, "$1'" + repo + "'");
+  if (parseEnv(next).PROXY_RELEASE_REPO !== repo) throw Error('无法安全修改发布仓库配置。');
+  const tmp = file + '.' + require('node:crypto').randomUUID();
+  try {
+    fs.writeFileSync(tmp, next, {flag: 'wx', mode: 0o600});
+    fs.chmodSync(tmp, fs.statSync(file).mode & 0o777);
+    fs.renameSync(tmp, file);
+  } finally { fs.rmSync(tmp, {force: true}); }
+}
+SETTINGS
+  }
+  # Ask the running service on loopback, using its own TLS trust, protocol and
+  # credentials. Only the update capability leaves the container.
+  capability() {
+    "${dc[@]}" exec -T -w /app proxy node --env-file=/data/config/service.env - <<'CAPABILITY'
+const env = process.env;
+const direct = env.PROXY_TLS_MODE !== 'reverse-proxy';
+const tls = direct ? {ca: require('node:fs').readFileSync(env.PROXY_TLS_CERT),
+  servername: env.PROXY_CERT_NAME, allowPartialTrustChain: true} : {};
+const base = '127.0.0.1:' + (env.PROXY_PORT ?? '8787');
+const transport = require(direct ? 'node:https' : 'node:http');
+const timer = setTimeout(() => fail('等待本机服务握手超时。'), 10000);
+function fail(message) { console.error(message); process.exit(1); }
+transport.get((direct ? 'https://' : 'http://') + base + '/health', tls, async res => {
+  try {
+    let body = '';
+    for await (const chunk of res) body += chunk;
+    const {protocolVersion} = JSON.parse(body);
+    if (res.statusCode !== 200 || !Number.isInteger(protocolVersion)) return fail('健康检查未返回协议版本。');
+    const ws = new (require('ws'))((direct ? 'wss://' : 'ws://') + base + '/ws', tls);
+    ws.on('error', e => fail(e.message));
+    ws.on('close', () => fail('握手在返回更新状态前关闭。'));
+    ws.on('open', () => ws.send(JSON.stringify({type: 'auth', protocolVersion, token: env.PROXY_TOKEN,
+      deviceName: 'Codex Desk Tunnel update check', tunnel: false})));
+    ws.on('message', raw => {
+      const m = JSON.parse(raw);
+      if (m.type === 'connection.error') return fail('本机服务拒绝握手：' + m.code);
+      if (m.type !== 'ready') return;
+      if (m.accountProvider && m.accountProvider !== 'codex') return fail('目标服务不是 Codex。');
+      console.error('服务端 ' + m.version + '，更新状态 ' + (m.update?.state ?? 'disabled'));
+      console.log(m.update?.state ? 'enabled' : m.sessions?.some(s => s.activeRun) ? 'busy' : 'disabled');
+      clearTimeout(timer);
+      ws.removeAllListeners('close');
+      ws.terminate();
+    });
+  } catch (e) { fail(e.message); }
+}).on('error', e => fail(e.message));
+CAPABILITY
+  }
+  state="$(settings inspect)"
   if [[ "$mode" = offer ]]; then
+    [[ "$state" = disabled ]] || return 0
     confirm "此 Codex 服务已关闭 GitHub 更新。启用客户端更新并重启该服务？" || return 0
   fi
-  # Edit as the service user inside the selected container. sed -i preserves
-  # the existing permissions. No service credentials enter shell output.
-  docker compose --env-file "$config" -p "$PROJECT_NAME" -f "${PROXY_COMPOSE_FILE:-$root/deploy/compose.yml}" \
-    exec -T proxy sed -i "s|^$repo_line$|PROXY_RELEASE_REPO='zhenxiang-ding/codex-desk-tunnel'|" /data/config/service.env
-  grep -Fxq "PROXY_RELEASE_REPO='zhenxiang-ding/codex-desk-tunnel'" "$file" || fail "更新配置未写入。"
+  echo "检查部署 $PROJECT_NAME（宿主机端口 $CONTROL_PORT）。"
+  [[ "$state" != other ]] || fail "该部署的运行时不是 Codex，请核对 CC_DESK_TUNNEL_DIR。"
+  [[ "$state" != override ]] || fail "容器环境将 PROXY_RELEASE_REPO 覆盖为 none。请修改 Compose 或镜像中的该变量，重新创建 proxy 容器后重试。"
+  live="$(capability)" || fail "无法读取运行中服务的更新能力。"
+  [[ "$live" != busy ]] || fail "服务有任务正在执行，请等任务结束后重试。"
+  if [[ "$state" = disabled ]]; then settings apply >/dev/null; fi
+  if [[ "$live" = enabled ]]; then echo "已确认运行中的服务启用了更新。"; return 0; fi
   bash "$root/deploy/manage.sh" restart || fail "更新配置已写入；请执行 sudo codex-desk-tunnel restart 让它生效。"
+  live="$(capability)" || fail "服务重启后未能验证更新能力。"
+  [[ "$live" = enabled ]] || fail "该服务重启后仍未提供更新。请核对上方项目和端口，以及部署的 PROXY_ADAPTER（原生服务应为 claude-code）。"
   echo "Codex 服务已启用 GitHub 发布更新，可以从客户端检查更新。"
 )
 main() {

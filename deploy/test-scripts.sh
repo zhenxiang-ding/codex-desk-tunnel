@@ -37,10 +37,15 @@ case "$1 $2" in
   'inspect '*) echo healthy; exit ;;
 esac
 case " $* " in
-  *' exec -T proxy sed -i '*)
+  *' proxy node - '*)
     source "$3"
-    sed -i "${@: -2:1}" "$DATA_DIR/config/service.env"
+    node - "${@: -2:1}" "$DATA_DIR/config/service.env"
     exit ;;
+  *' proxy node --env-file='*)
+    cat >/dev/null
+    cat "$MOCK_LIVE"
+    exit ;;
+  *' restart '*) [[ -z "${MOCK_LIVE:-}" || "${MOCK_RESTART_DISABLED:-}" = 1 ]] || echo enabled > "$MOCK_LIVE" ;;
   *' build '*) [[ "${FAIL_BUILD:-0}" != 1 ]]; exit ;;
   *' ps '*) echo mock-container ;;
 esac
@@ -91,6 +96,8 @@ image() { sed -n "s/^PROXY_IMAGE='\(.*\)'$/\1/p" "$PROXY_DEPLOY_CONFIG"; }
   printf '#!/bin/sh\ncase "$1" in -s) echo Linux ;; -m) echo x86_64 ;; *) exit 1 ;; esac\n' > "$TEMP/platform/uname"
   chmod +x "$TEMP/platform/"*
   export PATH="$TEMP/platform:$PATH" CC_DESK_TUNNEL_DIR="$DEPLOYED"
+  export MOCK_LIVE="$TEMP/live-state"
+  echo disabled > "$MOCK_LIVE"
   file="$TEMP/data/config/service.env"
   printf "PROXY_TERMINAL_RUNTIME='codex'\nPROXY_RELEASE_REPO='none'\nPROXY_TOKEN='private-fixture'\n" > "$file"
   chmod 600 "$file"
@@ -101,22 +108,32 @@ image() { sed -n "s/^PROXY_IMAGE='\(.*\)'$/\1/p" "$PROXY_DEPLOY_CONFIG"; }
   grep -q ' restart' "$MOCK_LOG"
   : > "$MOCK_LOG"
   bash "$DEPLOYED/deploy/install.sh" enable-updates > /dev/null
-  test ! -s "$MOCK_LOG"
+  if grep -q ' restart' "$MOCK_LOG"; then exit 1; fi
+  echo disabled > "$MOCK_LIVE"
+  if MOCK_RESTART_DISABLED=1 bash "$DEPLOYED/deploy/install.sh" enable-updates > /dev/null 2>&1; then exit 1; fi
+  bash "$DEPLOYED/deploy/install.sh" enable-updates > /dev/null
+  grep -q ' restart' "$MOCK_LOG"
+  : > "$MOCK_LOG"
   sed -i 's|zhenxiang-ding/codex-desk-tunnel|private/custom|' "$file"
   bash "$DEPLOYED/deploy/install.sh" enable-updates > /dev/null
   grep -Fxq "PROXY_RELEASE_REPO='private/custom'" "$file"
-  test ! -s "$MOCK_LOG"
+  if grep -q ' restart' "$MOCK_LOG"; then exit 1; fi
   sed -i "/^PROXY_TERMINAL_RUNTIME=/d;s|private/custom|none|" "$file"
   if bash "$DEPLOYED/deploy/install.sh" enable-updates > /dev/null 2>&1; then exit 1; fi
   grep -Fxq "PROXY_RELEASE_REPO='none'" "$file"
-  test ! -s "$MOCK_LOG"
+  if grep -q ' restart' "$MOCK_LOG"; then exit 1; fi
   echo "PROXY_TERMINAL_RUNTIME='codex'" >> "$file"
   bash "$DEPLOYED/deploy/install.sh" setup < /dev/null > /dev/null
   grep -Fxq "PROXY_RELEASE_REPO='none'" "$file"
   printf 'n\n' | bash "$DEPLOYED/deploy/install.sh" setup > /dev/null
   grep -Fxq "PROXY_RELEASE_REPO='none'" "$file"
+  sed -i "s/PROXY_RELEASE_REPO='none'/export PROXY_RELEASE_REPO = \"none\" # old/" "$file"
+  echo busy > "$MOCK_LIVE"
+  if bash "$DEPLOYED/deploy/install.sh" enable-updates > /dev/null 2>&1; then exit 1; fi
+  grep -Fq '# old' "$file"
+  echo disabled > "$MOCK_LIVE"
   printf '\n' | bash "$DEPLOYED/deploy/install.sh" setup > /dev/null
-  grep -Fxq "PROXY_RELEASE_REPO='zhenxiang-ding/codex-desk-tunnel'" "$file"
+  grep -Fq "PROXY_RELEASE_REPO = 'zhenxiang-ding/codex-desk-tunnel' # old" "$file"
 )
 
 # Exercise the opt-in prebuilt image and release modes against the fixture registry.
