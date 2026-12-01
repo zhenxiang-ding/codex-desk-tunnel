@@ -34,13 +34,23 @@ create_managed_checkout() (
 # Keep this in the bootstrap so an installed service can enable its own updater
 # without first checking out a new tag or rebuilding its image.
 enable_updates() (
-  local root="$1" mode="$2" config="${PROXY_DEPLOY_CONFIG:-$1/.local/docker.env}" state live
-  [[ -f "$config" ]] || fail "找不到已有部署的 docker.env，请检查 CC_DESK_TUNNEL_DIR。"
-  source "$config"
-  local dc=(docker compose --env-file "$config" -p "$PROJECT_NAME" -f "${PROXY_COMPOSE_FILE:-$root/deploy/compose.yml}")
+  local mode="$2" config="${PROXY_DEPLOY_CONFIG:-$1/.local/docker.env}" state live container bindings
+  if [[ $# = 4 ]]; then
+    PROJECT_NAME="$3"
+    CONTROL_PORT="$4"
+  else
+    [[ -f "$config" ]] || fail "找不到 docker.env。可用 enable-updates 项目名 宿主机端口 指定已有容器。"
+    source "$config"
+  fi
+  [[ "$PROJECT_NAME" =~ ^[a-z0-9][a-z0-9_-]*$ && "$CONTROL_PORT" =~ ^[0-9]{1,5}$ ]] || fail "无效的部署名称或宿主机端口。"
+  container="$(docker ps --no-trunc -q --filter "label=com.docker.compose.project=$PROJECT_NAME" --filter 'label=com.docker.compose.service=proxy')"
+  [[ "$container" =~ ^[a-f0-9]{64}$ ]] || fail "未找到唯一运行中的 $PROJECT_NAME/proxy 容器。"
+  bindings="$(docker port "$container" 8787/tcp)"
+  grep -Eq ":$CONTROL_PORT$" <<< "$bindings" || fail "所选 proxy 的宿主机端口与 $CONTROL_PORT 不符。"
+  local run=(docker exec -i -w /app "$container" node)
   # Parse the same mounted file as Node's --env-file. Do not source it as root.
   settings() {
-    "${dc[@]}" exec -T -w /app proxy node - "$1" /data/config/service.env <<'SETTINGS'
+    "${run[@]}" - "$1" /data/config/service.env <<'SETTINGS'
 const fs = require('node:fs');
 const { parseEnv } = require('node:util');
 const [action, file] = process.argv.slice(2);
@@ -67,7 +77,7 @@ SETTINGS
   # Ask the running service on loopback, using its own TLS trust, protocol and
   # credentials. Only the update capability leaves the container.
   capability() {
-    "${dc[@]}" exec -T -w /app proxy node --env-file=/data/config/service.env - <<'CAPABILITY'
+    "${run[@]}" --env-file=/data/config/service.env - <<'CAPABILITY'
 const env = process.env;
 const direct = env.PROXY_TLS_MODE !== 'reverse-proxy';
 const tls = direct ? {ca: require('node:fs').readFileSync(env.PROXY_TLS_CERT),
@@ -114,12 +124,8 @@ CAPABILITY
   [[ "$live" != busy ]] || fail "服务有任务正在执行，请等任务结束后重试。"
   if [[ "$state" = disabled ]]; then settings apply >/dev/null; fi
   if [[ "$live" = enabled ]]; then echo "已确认运行中的服务启用了更新。"; return 0; fi
-  # A managed checkout may only leave the config and compose file at $root.
-  # Restart exactly the service we used for both checks above.
-  "${dc[@]}" restart proxy || fail "无法重启项目 $PROJECT_NAME 的 proxy 服务。"
-  local container status deadline=$((SECONDS + 120))
-  container="$("${dc[@]}" ps -q proxy)"
-  [[ -n "$container" ]] || fail "重启后未找到项目 $PROJECT_NAME 的 proxy 容器。"
+  docker restart "$container" >/dev/null || fail "无法重启项目 $PROJECT_NAME 的 proxy 容器。"
+  local status deadline=$((SECONDS + 120))
   while :; do
     status="$(docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$container")"
     case "$status" in
@@ -144,8 +150,9 @@ main() {
   # script answering for itself), standard input stays as it is.
   if [[ ! -t 0 ]] && (exec < /dev/tty) 2>/dev/null; then exec < /dev/tty; fi
   if [[ "$1" = enable-updates ]]; then
-    [[ $# = 1 ]] || fail "enable-updates 不接受额外参数。"
-    enable_updates "$TARGET" explicit
+    [[ $# = 1 || $# = 3 ]] || fail "用法：enable-updates [项目名 宿主机端口]"
+    shift
+    enable_updates "$TARGET" explicit "$@"
     return
   fi
   local id=''

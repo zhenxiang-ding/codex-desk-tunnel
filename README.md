@@ -172,6 +172,8 @@ npm.cmd run desktop
 sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/zhenxiang-ding/codex-desk-tunnel/main/deploy/install.sh)" -- enable-updates
 ```
 
+若宿主机上的部署目录已移动，可在 `enable-updates` 后填写之前输出的项目名和宿主机端口，例如 `enable-updates cc-desk-tunnel-abcd1234 8788`。脚本通过 Docker 项目标签定位运行中的 `proxy` 容器，核对端口和 Codex 配置后再操作。
+
 - **继续对话**：在本机打开原来的 Desk 会话，直接发送下一条消息。
 - **遇到 `stdin is not a terminal`**：在 Windows Terminal 或 CMD 中按第 1 节用 `ssh -t` 登录 VPS，再逐条执行交互命令。可先在 VPS 执行 `tty`，确认输出是 `/dev/pts/…` 等终端设备。启动本机 `cxdt` 时也要使用交互终端。
 

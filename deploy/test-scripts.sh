@@ -28,6 +28,14 @@ cat > "$TEMP/bin/docker" <<'MOCK'
 #!/usr/bin/env bash
 echo "$*" >> "$MOCK_LOG"
 case "$1 $2" in
+  'ps --no-trunc')
+    printf '%064d\n' 1
+    [[ "${MOCK_MULTIPLE:-0}" = 0 ]] || printf '%064d\n' 2
+    exit ;;
+  'port '*)
+    if [[ -n "${MOCK_PORT:-}" ]]; then CONTROL_PORT="$MOCK_PORT"; else source "${PROXY_DEPLOY_CONFIG:-$CC_DESK_TUNNEL_DIR/.local/docker.env}"; fi
+    echo "0.0.0.0:$CONTROL_PORT"
+    exit ;;
   'pull '*) [[ "${FAIL_PULL:-0}" != 1 ]]; exit ;;
   'image inspect')
     [[ "${MISSING_IMAGE:-0}" != 1 ]] || exit 1
@@ -39,11 +47,11 @@ case "$1 $2" in
     exit ;;
 esac
 case " $* " in
-  *' proxy node - '*)
-    source "$3"
+  *' node - '*)
+    if [[ -n "${MOCK_DATA:-}" ]]; then DATA_DIR="$MOCK_DATA"; else source "${PROXY_DEPLOY_CONFIG:-$CC_DESK_TUNNEL_DIR/.local/docker.env}"; fi
     node - "${@: -2:1}" "$DATA_DIR/config/service.env"
     exit ;;
-  *' proxy node --env-file='*)
+  *' node --env-file='*)
     cat >/dev/null
     cat "$MOCK_LIVE"
     exit ;;
@@ -89,8 +97,7 @@ CONFIG
 manage() { bash "$DEPLOYED/deploy/manage.sh" "$@"; }
 image() { sed -n "s/^PROXY_IMAGE='\(.*\)'$/\1/p" "$PROXY_DEPLOY_CONFIG"; }
 
-# Exercise the public bootstrap with the managed scripts outside the original
-# checkout. The existing deployment can restart with its Compose config alone.
+# Exercise the public bootstrap with no deployment files at the original path.
 (
   deployment 0.1.12
   mkdir -p "$TEMP/platform"
@@ -98,34 +105,43 @@ image() { sed -n "s/^PROXY_IMAGE='\(.*\)'$/\1/p" "$PROXY_DEPLOY_CONFIG"; }
   printf '#!/bin/sh\ncase "$1" in -s) echo Linux ;; -m) echo x86_64 ;; *) exit 1 ;; esac\n' > "$TEMP/platform/uname"
   chmod +x "$TEMP/platform/"*
   export PATH="$TEMP/platform:$PATH" CC_DESK_TUNNEL_DIR="$DEPLOYED"
-  export MOCK_LIVE="$TEMP/live-state"
+  export MOCK_LIVE="$TEMP/live-state" MOCK_DATA="$TEMP/data" MOCK_PORT=8787
   echo disabled > "$MOCK_LIVE"
   file="$TEMP/data/config/service.env"
   printf "PROXY_TERMINAL_RUNTIME='codex'\nPROXY_RELEASE_REPO='none'\nPROXY_TOKEN='private-fixture'\n" > "$file"
   chmod 600 "$file"
   mv "$DEPLOYED/deploy/manage.sh" "$TEMP/saved-manage.sh"
-  bash "$DEPLOYED/deploy/install.sh" enable-updates > "$TEMP/repair.log"
+  mv "$DEPLOYED/deploy/compose.yml" "$TEMP/saved-compose.yml"
+  # The name and external port printed by an earlier run suffice even after
+  # the checkout has been moved. No exec or restart on an ambiguous target.
+  repair=(bash "$DEPLOYED/deploy/install.sh" enable-updates cc-desk-tunnel-deadbeef 8788)
+  if PROXY_DEPLOY_CONFIG="$TEMP/missing" "${repair[@]}" >/dev/null 2>&1; then exit 1; fi
+  if MOCK_MULTIPLE=1 MOCK_PORT=8788 "${repair[@]}" >/dev/null 2>&1; then exit 1; fi
+  if grep -Eq '^(exec|restart) ' "$MOCK_LOG"; then exit 1; fi
+  PROXY_DEPLOY_CONFIG="$TEMP/missing" MOCK_PORT=8788 "${repair[@]}" > "$TEMP/repair.log"
   grep -Fxq "PROXY_RELEASE_REPO='zhenxiang-ding/codex-desk-tunnel'" "$file"
   grep -Fxq "PROXY_TOKEN='private-fixture'" "$file"
   if grep -q private-fixture "$TEMP/repair.log"; then exit 1; fi
-  grep -Fqx "compose --env-file $PROXY_DEPLOY_CONFIG -p cc-desk-tunnel-deadbeef -f $DEPLOYED/deploy/compose.yml restart proxy" "$MOCK_LOG"
+  grep -Fqx "ps --no-trunc -q --filter label=com.docker.compose.project=cc-desk-tunnel-deadbeef --filter label=com.docker.compose.service=proxy" "$MOCK_LOG"
+  grep -Fqx "restart $(printf '%064d' 1)" "$MOCK_LOG"
   : > "$MOCK_LOG"
   bash "$DEPLOYED/deploy/install.sh" enable-updates > /dev/null
-  if grep -q ' restart' "$MOCK_LOG"; then exit 1; fi
+  if grep -q '^restart ' "$MOCK_LOG"; then exit 1; fi
   echo disabled > "$MOCK_LIVE"
   if MOCK_RESTART_DISABLED=1 bash "$DEPLOYED/deploy/install.sh" enable-updates > /dev/null 2>&1; then exit 1; fi
   bash "$DEPLOYED/deploy/install.sh" enable-updates > /dev/null
-  grep -q ' restart' "$MOCK_LOG"
+  grep -q '^restart ' "$MOCK_LOG"
   : > "$MOCK_LOG"
   sed -i 's|zhenxiang-ding/codex-desk-tunnel|private/custom|' "$file"
   bash "$DEPLOYED/deploy/install.sh" enable-updates > /dev/null
   grep -Fxq "PROXY_RELEASE_REPO='private/custom'" "$file"
-  if grep -q ' restart' "$MOCK_LOG"; then exit 1; fi
+  if grep -q '^restart ' "$MOCK_LOG"; then exit 1; fi
   sed -i "/^PROXY_TERMINAL_RUNTIME=/d;s|private/custom|none|" "$file"
   if bash "$DEPLOYED/deploy/install.sh" enable-updates > /dev/null 2>&1; then exit 1; fi
   grep -Fxq "PROXY_RELEASE_REPO='none'" "$file"
-  if grep -q ' restart' "$MOCK_LOG"; then exit 1; fi
+  if grep -q '^restart ' "$MOCK_LOG"; then exit 1; fi
   mv "$TEMP/saved-manage.sh" "$DEPLOYED/deploy/manage.sh"
+  mv "$TEMP/saved-compose.yml" "$DEPLOYED/deploy/compose.yml"
   echo "PROXY_TERMINAL_RUNTIME='codex'" >> "$file"
   bash "$DEPLOYED/deploy/install.sh" setup < /dev/null > /dev/null
   grep -Fxq "PROXY_RELEASE_REPO='none'" "$file"
