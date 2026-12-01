@@ -38,3 +38,17 @@ test('a slash is submitted once at the composer, never at onboarding or on redra
     view.dispose();
   }
 });
+test('wrapped arguments are submitted once after the full command has been echoed', async () => {
+  const text = '/review ' + 'long review '.repeat(16) + 'end';
+  const writes: string[] = [];
+  const view = new CodexCommandView(text, (data) => writes.push(data));
+  try {
+    view.output('› ');
+    await wait(15);
+    view.output(text.slice(0, 80) + '\r\n  ' + text.slice(80, 160) + '\r\n  ' + text.slice(160));
+    await wait(15);
+    assert.deepEqual(writes, [text, '\r']);
+  } finally {
+    view.dispose();
+  }
+});

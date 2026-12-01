@@ -10,6 +10,7 @@ export class CodexCommandView {
     allowProposedApi: true,
   });
   private stage: 'starting' | 'typing' | 'sent' = 'starting';
+  private pendingText = '';
   private lines: string[] = [];
   private revision = 0;
   private before = new Set<string>();
@@ -23,8 +24,9 @@ export class CodexCommandView {
       throw Error('请先完成当前命令的选项，再发送消息。');
     this.atPrompt = false;
     this.lastInput = Date.now();
+    this.stage = 'typing';
+    this.pendingText = text;
     this.write('\x1b[200~' + text + '\x1b[201~');
-    this.write('\r');
   }
   private disposed = false;
   private queued = 0;
@@ -81,8 +83,9 @@ export class CodexCommandView {
       if (this.stage === 'starting' && this.atPrompt) {
         this.before = new Set(lines.map((line) => line.trimEnd()));
         this.stage = 'typing';
+        this.pendingText = this.command;
         this.write(this.command);
-      } else if (this.stage === 'typing' && prefix.replace(/^›\s*/, '') === this.command) {
+      } else if (this.stage === 'typing' && this.echoed(buffer, at)) {
         this.stage = 'sent';
         this.atPrompt = false;
         this.lastInput = Date.now();
@@ -107,6 +110,21 @@ export class CodexCommandView {
         }
       }
     });
+  }
+  private echoed(buffer: import('@xterm/headless').IBuffer, at: number) {
+    // Ratatui wraps the composer itself. These rows have no xterm isWrapped flag. Compare the
+    // suffix ending at the real cursor, also when the start of a long input has scrolled away.
+    const squash = (value: string) => value.replace(/\s/gu, '');
+    const expected = squash(this.pendingText);
+    let visible = squash(buffer.getLine(at)?.translateToString(false, 0, buffer.cursorX) ?? '');
+    for (let row = at; row >= buffer.baseY; row--) {
+      if (visible.startsWith('›'))
+        return visible.slice(1) === expected || /^›\[PastedContent\d+chars\]$/i.test(visible);
+      if (row === buffer.baseY && visible.length >= 100 && expected.endsWith(visible)) return true;
+      if (row > buffer.baseY)
+        visible = squash(buffer.getLine(row - 1)?.translateToString(true) ?? '') + visible;
+    }
+    return false;
   }
   state() {
     return {
