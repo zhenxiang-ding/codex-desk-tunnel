@@ -37,6 +37,10 @@ case "$1 $2" in
   'inspect '*) echo healthy; exit ;;
 esac
 case " $* " in
+  *' exec -T proxy sed -i '*)
+    source "$3"
+    sed -i "${@: -2:1}" "$DATA_DIR/config/service.env"
+    exit ;;
   *' build '*) [[ "${FAIL_BUILD:-0}" != 1 ]]; exit ;;
   *' ps '*) echo mock-container ;;
 esac
@@ -77,6 +81,43 @@ CONFIG
 }
 manage() { bash "$DEPLOYED/deploy/manage.sh" "$@"; }
 image() { sed -n "s/^PROXY_IMAGE='\(.*\)'$/\1/p" "$PROXY_DEPLOY_CONFIG"; }
+
+# Exercise the public bootstrap against an already installed version. Only its
+# existing restart action is needed, and no release or image is fetched.
+(
+  deployment 0.1.12
+  mkdir -p "$TEMP/platform"
+  printf '#!/bin/sh\necho 0\n' > "$TEMP/platform/id"
+  printf '#!/bin/sh\ncase "$1" in -s) echo Linux ;; -m) echo x86_64 ;; *) exit 1 ;; esac\n' > "$TEMP/platform/uname"
+  chmod +x "$TEMP/platform/"*
+  export PATH="$TEMP/platform:$PATH" CC_DESK_TUNNEL_DIR="$DEPLOYED"
+  file="$TEMP/data/config/service.env"
+  printf "PROXY_TERMINAL_RUNTIME='codex'\nPROXY_RELEASE_REPO='none'\nPROXY_TOKEN='private-fixture'\n" > "$file"
+  chmod 600 "$file"
+  bash "$DEPLOYED/deploy/install.sh" enable-updates > "$TEMP/repair.log"
+  grep -Fxq "PROXY_RELEASE_REPO='zhenxiang-ding/codex-desk-tunnel'" "$file"
+  grep -Fxq "PROXY_TOKEN='private-fixture'" "$file"
+  if grep -q private-fixture "$TEMP/repair.log"; then exit 1; fi
+  grep -q ' restart' "$MOCK_LOG"
+  : > "$MOCK_LOG"
+  bash "$DEPLOYED/deploy/install.sh" enable-updates > /dev/null
+  test ! -s "$MOCK_LOG"
+  sed -i 's|zhenxiang-ding/codex-desk-tunnel|private/custom|' "$file"
+  bash "$DEPLOYED/deploy/install.sh" enable-updates > /dev/null
+  grep -Fxq "PROXY_RELEASE_REPO='private/custom'" "$file"
+  test ! -s "$MOCK_LOG"
+  sed -i "/^PROXY_TERMINAL_RUNTIME=/d;s|private/custom|none|" "$file"
+  if bash "$DEPLOYED/deploy/install.sh" enable-updates > /dev/null 2>&1; then exit 1; fi
+  grep -Fxq "PROXY_RELEASE_REPO='none'" "$file"
+  test ! -s "$MOCK_LOG"
+  echo "PROXY_TERMINAL_RUNTIME='codex'" >> "$file"
+  bash "$DEPLOYED/deploy/install.sh" setup < /dev/null > /dev/null
+  grep -Fxq "PROXY_RELEASE_REPO='none'" "$file"
+  printf 'n\n' | bash "$DEPLOYED/deploy/install.sh" setup > /dev/null
+  grep -Fxq "PROXY_RELEASE_REPO='none'" "$file"
+  printf '\n' | bash "$DEPLOYED/deploy/install.sh" setup > /dev/null
+  grep -Fxq "PROXY_RELEASE_REPO='zhenxiang-ding/codex-desk-tunnel'" "$file"
+)
 
 # Exercise the opt-in prebuilt image and release modes against the fixture registry.
 export CC_DESK_TUNNEL_BUILD=auto

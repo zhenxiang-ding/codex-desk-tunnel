@@ -8,7 +8,7 @@ TARGET="${CC_DESK_TUNNEL_DIR:-/opt/codex-desk-tunnel}"
 fail() { echo "错误：$*" >&2; exit 1; }
 confirm() {
   local answer
-  read -r -p "$1 [Y/n]: " answer
+  read -r -p "$1 [Y/n]: " answer || return 1
   [[ -z "$answer" || "$answer" =~ ^[Yy] ]]
 }
 clone_release() {
@@ -30,15 +30,48 @@ create_managed_checkout() (
   mv -Tn -- "$stage" "$managed"
   [[ ! -d "$stage" ]] || fail "$managed 已被占用，保留原目录。"
 )
+# Early Codex installers wrote 'none' even when the operator never opted out.
+# Keep this in the bootstrap so an installed service can enable its own updater
+# without first checking out a new tag or rebuilding its image.
+enable_updates() (
+  local root="$1" mode="$2" config="${PROXY_DEPLOY_CONFIG:-$1/.local/docker.env}" file repo_line
+  [[ -f "$config" ]] || fail "找不到已有部署的 docker.env，请检查 CC_DESK_TUNNEL_DIR。"
+  source "$config"
+  file="$DATA_DIR/config/service.env"
+  if ! grep -Fxq "PROXY_TERMINAL_RUNTIME='codex'" "$file"; then
+    [[ "$mode" = offer ]] && return 0
+    fail "此部署没有旧版 Codex 安装器的运行时配置，请核对部署目录。"
+  fi
+  repo_line="PROXY_RELEASE_REPO='none'"
+  if ! grep -Fxq "$repo_line" "$file"; then
+    [[ "$mode" = offer ]] || echo "此部署未使用旧版的关闭设置，无需迁移。"
+    return 0
+  fi
+  if [[ "$mode" = offer ]]; then
+    confirm "此 Codex 服务已关闭 GitHub 更新。启用客户端更新并重启该服务？" || return 0
+  fi
+  # Edit as the service user inside the selected container. sed -i preserves
+  # the existing permissions. No service credentials enter shell output.
+  docker compose --env-file "$config" -p "$PROJECT_NAME" -f "${PROXY_COMPOSE_FILE:-$root/deploy/compose.yml}" \
+    exec -T proxy sed -i "s|^$repo_line$|PROXY_RELEASE_REPO='zhenxiang-ding/codex-desk-tunnel'|" /data/config/service.env
+  grep -Fxq "PROXY_RELEASE_REPO='zhenxiang-ding/codex-desk-tunnel'" "$file" || fail "更新配置未写入。"
+  bash "$root/deploy/manage.sh" restart || fail "更新配置已写入；请执行 sudo codex-desk-tunnel restart 让它生效。"
+  echo "Codex 服务已启用 GitHub 发布更新，可以从客户端检查更新。"
+)
 main() {
   # Without arguments the installer asks its questions, gets the image, starts and prints a summary.
   (($#)) || set -- setup
-  [[ "$1" = init || "$1" = setup ]] || fail "参数只接受 setup（默认）或 init …；其余操作请用 deploy/manage.sh。"
+  [[ "$1" = init || "$1" = setup || "$1" = enable-updates ]] || fail "参数只接受 setup（默认）、init … 或 enable-updates。"
   [[ "$(id -u)" = 0 ]] || fail "需要 root 权限，请在命令前加 sudo。"
   [[ "$(uname -s)" = Linux && "$(uname -m)" =~ ^(x86_64|aarch64)$ ]] || fail "目前只支持 x86_64（amd64）和 aarch64（arm64）的 Linux。"
   # Piped from curl, the script itself is on standard input; the questions need the terminal. Without one (a
   # script answering for itself), standard input stays as it is.
   if [[ ! -t 0 ]] && (exec < /dev/tty) 2>/dev/null; then exec < /dev/tty; fi
+  if [[ "$1" = enable-updates ]]; then
+    [[ $# = 1 ]] || fail "enable-updates 不接受额外参数。"
+    enable_updates "$TARGET" explicit
+    return
+  fi
   local id=''
   [[ ! -r /etc/os-release ]] || id="$(. /etc/os-release && echo "${ID:-}")"
   [[ "$id" = ubuntu ]] || echo "提示：只在 Ubuntu 上验证过；其他发行版可以继续，遇到问题请参考部署手册。"
@@ -111,6 +144,7 @@ main() {
   fi
 
   bash "$root/deploy/manage.sh" "$@"
+  if [[ "$1" = upgrade || "$1" = setup ]]; then enable_updates "$root" offer; fi
   if [[ "$1" = setup && -t 0 ]]; then
     if confirm "现在登录 Codex？已登录或想稍后登录可输入 n"; then
       bash "$root/deploy/manage.sh" login || echo "服务已部署，稍后可执行 sudo codex-desk-tunnel login 重试。"
