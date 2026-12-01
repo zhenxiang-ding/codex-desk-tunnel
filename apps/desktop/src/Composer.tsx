@@ -13,6 +13,7 @@ import type {
   Session,
 } from '@cc-desk-tunnel/protocol';
 import { codexCommandPrefix, codexCommands, parseCodexCommand } from './codex-commands.ts';
+import { isNewer } from './paths.ts';
 import CodexSkillPicker from './CodexSkillPicker.tsx';
 import { CodexSettings } from './CodexSettings.tsx';
 import { Modal } from './ui.tsx';
@@ -197,12 +198,37 @@ export default function Composer({
     name: 'approval' | 'model';
     sequence: number;
   } | null>(null);
-  const [panel, setPanel] = useState<'skills' | 'memories' | null>(null);
+  const [panel, setPanel] = useState<'skills' | 'memories' | 'goal' | null>(null);
+  const [objective, setObjective] = useState('');
+  const supportsGoals = codex && !!client.state.service && !isNewer('0.1.15', client.state.service);
+  const goalDuringRun =
+    supportsGoals && connected && !busy && ownsRun && session.activeRun?.surface !== 'terminal';
+  const notice = client.state.events[session.id]?.findLast(
+    ({ payload }) => payload.type === 'native.notice' && payload.codexGoal !== undefined,
+  )?.payload;
+  const goal = notice?.type === 'native.notice' ? notice.codexGoal : undefined;
+  async function goalAction(text: string) {
+    if (!supportsGoals) {
+      setSlashError('请先将服务端升级到 0.1.15，以便在对话中管理 Codex 目标。');
+      return false;
+    }
+    setPanel('goal');
+    setSlashError('');
+    try {
+      await client.request({ type: 'message.send', sessionId: session.id, text, scenario: 'chat' });
+      return shown.current === session.id;
+    } catch (e) {
+      if (shown.current === session.id)
+        setSlashError(e instanceof Error ? e.message : '目标操作失败。');
+      return false;
+    }
+  }
   const [slashError, setSlashError] = useState('');
   useEffect(() => {
     setPanel(null);
     setSlashError('');
     setCommandMenu(null);
+    setObjective('');
   }, [session.id]);
   function dispatchCommand(text: string) {
     const command = parseCodexCommand(text);
@@ -211,7 +237,12 @@ export default function Composer({
       args = command?.args;
     setSlashOpen(false);
     setSlashError('');
-    if (!args && (name === 'permissions' || name === 'model')) {
+    if (name === 'goal') {
+      void goalAction(text).then((accepted) => {
+        if (accepted) setDraft('');
+      });
+      return true;
+    } else if (!args && (name === 'permissions' || name === 'model')) {
       setCommandMenu((v) => ({
         name: name === 'permissions' ? 'approval' : 'model',
         sequence: (v?.sequence ?? 0) + 1,
@@ -248,7 +279,8 @@ export default function Composer({
     return true;
   }
   function submit() {
-    if (tooLong || inputDisabled) return;
+    if (tooLong || (inputDisabled && !(goalDuringRun && parseCodexCommand(draft)?.name === 'goal')))
+      return;
     if (codex && dispatchCommand(draft)) return;
     send();
   }
@@ -259,11 +291,11 @@ export default function Composer({
           title: '/' + name,
           icon: <SquareSlash />,
           detail: description,
-          disabled: inputDisabled,
+          disabled: inputDisabled && !(goalDuringRun && name === 'goal'),
           fill: undefined,
           run: () => dispatchCommand('/' + name),
         })),
-        ...(openCodexCommand
+        ...(openCodexCommand && typed.toLowerCase() !== 'goal'
           ? [
               {
                 key: 'native-picker',
@@ -325,7 +357,69 @@ export default function Composer({
   }
   return (
     <div className="composer-area">
-      {slashError && <p role="alert">{slashError}</p>}
+      {slashError && panel !== 'goal' && <p role="alert">{slashError}</p>}
+      {panel === 'goal' && (
+        <Modal title="会话目标" onClose={() => setPanel(null)}>
+          <p role="status">
+            {notice?.type === 'native.notice' ? notice.text : '正在读取当前目标…'}
+          </p>
+          {slashError && <p role="alert">{slashError}</p>}
+          <form
+            className="dialog-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (objective.trim()) {
+                void goalAction('/goal ' + objective.trim()).then((accepted) => {
+                  if (accepted) setObjective('');
+                });
+              }
+            }}
+          >
+            <label>
+              目标内容
+              <input
+                value={objective}
+                maxLength={15990}
+                onChange={(event) => setObjective(event.target.value)}
+              />
+            </label>
+            <button className="button" disabled={!connected || !objective.trim()}>
+              {goal ? '更新目标' : '开始执行'}
+            </button>
+          </form>
+          {goal && (
+            <div className="dialog-actions">
+              {goal.status === 'active' ? (
+                <button
+                  type="button"
+                  className="button"
+                  disabled={!connected}
+                  onClick={() => void goalAction('/goal pause')}
+                >
+                  暂停目标
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="button"
+                  disabled={!connected}
+                  onClick={() => void goalAction('/goal resume')}
+                >
+                  继续目标（resume）
+                </button>
+              )}
+              <button
+                type="button"
+                className="button"
+                disabled={!connected}
+                onClick={() => void goalAction('/goal clear')}
+              >
+                清除目标（clear）
+              </button>
+            </div>
+          )}
+        </Modal>
+      )}
       {panel === 'skills' && (
         <CodexSkillPicker
           client={client}
@@ -431,7 +525,7 @@ export default function Composer({
               : '随心输入…'
           }
           value={draft}
-          disabled={inputDisabled}
+          disabled={inputDisabled && !goalDuringRun}
           onChange={(text) => {
             setDraft(text);
             setSlashOpen(native && (codex ? codexCommandPrefix : slashDraft).test(text));
@@ -492,6 +586,16 @@ export default function Composer({
             >
               <Plus />
             </IconButton>
+          )}
+          {supportsGoals && (goal || goalDuringRun) && (
+            <button
+              type="button"
+              className="button"
+              disabled={!connected}
+              onClick={() => void goalAction('/goal')}
+            >
+              目标
+            </button>
           )}
           {codex ? (
             <CodexToolbar
@@ -569,7 +673,11 @@ export default function Composer({
                 className="icon-button send-button"
                 aria-label="发送消息"
                 title={tooLong ? `消息超过 ${messageLimit} 字，删减后再发送` : '发送消息'}
-                disabled={!draft.trim() || tooLong || inputDisabled}
+                disabled={
+                  !draft.trim() ||
+                  tooLong ||
+                  (inputDisabled && !(goalDuringRun && parseCodexCommand(draft)?.name === 'goal'))
+                }
               >
                 <ArrowUp />
               </button>

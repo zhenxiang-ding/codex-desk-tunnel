@@ -5,6 +5,9 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import {
   codexTokensSchema,
+  codexGoalSchema,
+  parseGoalAction,
+  type GoalAction,
   resolveCodexPermissions,
   type CodexConfig,
   type CodexChoice,
@@ -31,6 +34,7 @@ interface Chat {
   usage: (tokens: CodexTokens) => void;
   emit: (event: EventPayload) => void;
   approve: (id: string, reason: string) => Promise<boolean>;
+  goalControls?: { goal?: (action: GoalAction, messageId: string) => void };
 }
 const print = (value: unknown) =>
   (typeof value === 'string' ? value : (JSON.stringify(value) ?? '')).slice(0, 24000);
@@ -39,6 +43,14 @@ const print = (value: unknown) =>
 export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled'> {
   const { runtime, signal, emit } = chat;
   if (signal.aborted) return 'cancelled';
+  const initialGoal = parseGoalAction(chat.message);
+  if (initialGoal && initialGoal.kind !== 'set' && !chat.thread) {
+    if (initialGoal.kind === 'resume' || initialGoal.kind === 'pause')
+      throw Error('当前会话没有目标。');
+    emit({ type: 'native.notice', text: '当前会话没有目标。', codexGoal: null });
+    emit({ type: 'message.delivery', messageId: chat.messageId, status: 'received' });
+    return 'completed';
+  }
   const child = spawn(runtime.file, [...runtime.args, 'app-server'], {
     cwd: runtime.cwd,
     env: runtime.env,
@@ -95,7 +107,43 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
       ),
     });
     write({ id, method, params });
+    return id;
   };
+  const goalRequests = new Map<number, { action: GoalAction; messageId: string }>();
+  let goalActive = false,
+    betweenGoalTurns = false,
+    previousGoal: string | undefined;
+  function publishGoal(raw: unknown) {
+    const goal = codexGoalSchema.nullable().parse(raw);
+    goalActive = goal?.status === 'active';
+    const key = JSON.stringify(goal);
+    if (key === previousGoal) return;
+    previousGoal = key;
+    const labels = {
+      active: '执行中',
+      paused: '已暂停',
+      blocked: '受阻',
+      usageLimited: '已达用量上限',
+      budgetLimited: '已达预算',
+      complete: '已完成',
+    };
+    emit({
+      type: 'native.notice',
+      text: goal ? `目标（${labels[goal.status]}）· ${goal.objective}` : '当前会话没有目标。',
+      codexGoal: goal,
+    });
+  }
+  function goalRequest(action: GoalAction, messageId: string) {
+    if (!thread || signal.aborted) throw Error('目标控制尚未就绪。');
+    const method = action.kind === 'clear' || action.kind === 'get' ? action.kind : 'set';
+    const id = request('thread/goal/' + method, {
+      threadId: thread,
+      ...(method !== 'get' && { origin: 'user' }),
+      ...(method === 'set' && { status: action.kind === 'pause' ? 'paused' : 'active' }),
+      ...(action.kind === 'set' && { objective: action.objective }),
+    });
+    goalRequests.set(id, { action, messageId });
+  }
   let stopTimer: ReturnType<typeof setTimeout> | undefined;
   const stop = () => {
     if (completed) {
@@ -136,7 +184,7 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
   };
   request('initialize', {
     clientInfo: { name: 'codex_desk_tunnel', version: '1' },
-    capabilities: { experimentalApi: !!chat.generateTitle },
+    capabilities: { experimentalApi: true },
   });
   try {
     for await (const line of lines) {
@@ -182,6 +230,25 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
         if (!sent) continue;
         clearTimeout(sent.timer);
         pending.delete(frame.id);
+        const goalRequestSent = goalRequests.get(frame.id);
+        if (goalRequestSent) {
+          goalRequests.delete(frame.id);
+          const { action, messageId } = goalRequestSent;
+          if (frame.error) {
+            const message = '目标操作失败：' + print(frame.error.message).slice(0, 600);
+            if (messageId === chat.messageId) throw Error(message);
+            emit({ type: 'native.notice', text: message });
+          } else {
+            publishGoal(action.kind === 'clear' ? null : frame.result.goal);
+            emit({ type: 'message.delivery', messageId, status: 'received' });
+          }
+          // A read-only operation never owns an automatic continuation. A
+          // running goal keeps this app-server until Codex ends or pauses it.
+          if (messageId === chat.messageId && initialGoal?.kind === 'get') return 'completed';
+          if ((initialGoal || betweenGoalTurns) && !goalActive && !turn && !goalRequests.size)
+            return 'completed';
+          continue;
+        }
         if (sent.method === 'thread/sample') {
           if (!frame.error && frame.result?.sourceTurnId === turn) publishTitle(frame.result.text);
           return 'completed';
@@ -215,7 +282,9 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
           case 'config/read':
             config = configuredPermissions(result);
             memoryDefault = memoryPreference(result) === null;
-            if (thread) open();
+            if (initialGoal && ['get', 'clear', 'pause'].includes(initialGoal.kind))
+              goalRequest(initialGoal, chat.messageId);
+            else if (thread || initialGoal) open();
             else
               request('thread/list', {
                 cwd: runtime.cwd,
@@ -237,12 +306,17 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
             if (!thread || !/^[a-f0-9-]{36}$/i.test(thread))
               throw new Error('Codex 返回的会话 ID 无效。');
             chat.bind(thread);
+            if (chat.goalControls) chat.goalControls.goal = goalRequest;
             rolloutPath = result.thread.path;
             publishTitle(result.thread.name);
             if (chat.previousReading?.threadId === thread) {
               previousTotal = chat.previousReading.total.totalTokens;
               previousContext = chat.previousReading.last.totalTokens;
               previousWindow = chat.previousReading.window;
+            }
+            if (initialGoal) {
+              goalRequest(initialGoal, chat.messageId);
+              break;
             }
             if (chat.compact) {
               request('thread/compact/start', { threadId: thread });
@@ -279,10 +353,19 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
       if (!p || !thread || p.threadId !== thread || (turn && p.turnId && p.turnId !== turn))
         continue;
       switch (frame.method) {
+        case 'thread/goal/updated':
+          publishGoal(p.goal);
+          if (betweenGoalTurns && !turn && !goalActive && !goalRequests.size) return 'completed';
+          break;
+        case 'thread/goal/cleared':
+          publishGoal(null);
+          if (betweenGoalTurns && !turn && !goalRequests.size) return 'completed';
+          break;
         case 'thread/name/updated':
           publishTitle(p.threadName);
           break;
         case 'turn/started':
+          betweenGoalTurns = false;
           startedAt ??= performance.now();
           turn = p.turn.id;
           break;
@@ -355,7 +438,6 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
             throw new Error(
               print(p.turn.error?.message || 'Codex 未能完成本轮对话。').slice(0, 600),
             );
-          completed = true;
           if (sawCompact && !contextAfterCompact) {
             const reading = await compactedCodexUsage(rolloutPath);
             if (
@@ -364,7 +446,14 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
             )
               emit({ type: 'codex.usage', threadId: thread, model, contextOnly: true, ...reading });
           }
-          if (chat.generateTitle && !chat.compact && !title && !signal.aborted) {
+          if (!chat.compact && (goalActive || goalRequests.size)) {
+            betweenGoalTurns = true;
+            turn = undefined;
+            startedAt = null;
+            break;
+          }
+          completed = true;
+          if (chat.generateTitle && !initialGoal && !chat.compact && !title && !signal.aborted) {
             turn = p.turn.id;
             request('thread/sample', {
               threadId: thread,
@@ -381,6 +470,7 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
     if (signal.aborted) return 'cancelled';
     throw failure ?? new Error('Codex 在本轮完成前断开了连接。');
   } finally {
+    if (chat.goalControls) delete chat.goalControls.goal;
     signal.removeEventListener('abort', stop);
     clearTimeout(stopTimer);
     for (const sent of pending.values()) clearTimeout(sent.timer);

@@ -22,7 +22,7 @@ const commands = [
   { name: 'workflow-launch-exec', description: 'Execute a workflow handoff', argumentHint: '' },
 ];
 
-async function open(page: Page) {
+async function open(page: Page, codex = false) {
   const now = new Date().toISOString();
   const connectionId = randomUUID();
   const session: Session = {
@@ -38,6 +38,7 @@ async function open(page: Page) {
     activeRun: null,
   };
   const sent: string[] = [];
+  let sequence = 1;
   await page.routeWebSocket('ws://127.0.0.1:18895/ws', (route) => {
     const send = (value: unknown) => route.send(JSON.stringify(value));
     route.onMessage((raw) => {
@@ -47,7 +48,8 @@ async function open(page: Page) {
         send({
           type: 'ready',
           protocolVersion: PROTOCOL_VERSION,
-          version: '0.0.1',
+          version: codex ? '0.1.15' : '0.0.1',
+          ...(codex && { accountProvider: 'codex' }),
           connectionId,
           adapter: 'claude-code',
           projects: [],
@@ -80,7 +82,34 @@ async function open(page: Page) {
             },
           ],
         });
-      if (message.type === 'message.send') sent.push(message.text);
+      if (message.type === 'message.send') {
+        sent.push(message.text);
+        if (codex) {
+          const goal =
+            message.text === '/goal clear'
+              ? null
+              : {
+                  objective: '完成项目',
+                  status: message.text === '/goal resume' ? 'active' : 'paused',
+                };
+          send({
+            type: 'session.event',
+            event: {
+              sessionId: session.id,
+              runId: randomUUID(),
+              createdAt: now,
+              sequence: ++sequence,
+              payload: {
+                type: 'native.notice',
+                text: goal?.objective ?? '当前会话没有目标。',
+                codexGoal: goal,
+              },
+            },
+          });
+        }
+      }
+      if (message.type.startsWith('terminal.') || message.type === 'run.cancel')
+        sent.push(message.type);
       send({ type: 'response', requestId: message.requestId, ok: true });
     });
   });
@@ -101,6 +130,21 @@ async function open(page: Page) {
 }
 
 const box = (page: Page) => page.getByRole('textbox', { name: '消息' });
+test('Codex goals can be reopened, resumed and cleared without opening or stopping a terminal', async ({
+  page,
+}) => {
+  const sent = await open(page, true);
+  await box(page).fill('/goal');
+  await box(page).press('Enter');
+  const panel = page.getByRole('dialog', { name: '会话目标' });
+  await panel.getByRole('button', { name: /继续目标/ }).click();
+  await expect(panel.getByRole('button', { name: '暂停目标' })).toBeVisible();
+  await panel.getByRole('button', { name: '关闭' }).click();
+  await page.getByRole('button', { name: '目标', exact: true }).click();
+  await panel.getByRole('button', { name: /清除目标/ }).click();
+  await expect(panel.getByRole('status')).toHaveText('当前会话没有目标。');
+  expect(sent).toEqual(['/goal', '/goal resume', '/goal', '/goal clear']);
+});
 const menu = (page: Page) => page.getByRole('listbox', { name: '会话命令' });
 // Each option's name, without its argument hint and its description.
 const names = (page: Page) =>

@@ -5,6 +5,21 @@ export * from './web.ts';
 export * from './web-certificate.ts';
 
 export const PROTOCOL_VERSION = 38;
+export const codexGoalSchema = z.object({
+  objective: z.string(),
+  status: z.enum(['active', 'paused', 'blocked', 'usageLimited', 'budgetLimited', 'complete']),
+});
+export type CodexGoal = z.infer<typeof codexGoalSchema>;
+export type GoalAction =
+  { kind: 'get' | 'resume' | 'pause' | 'clear' } | { kind: 'set'; objective: string };
+export function parseGoalAction(text: string): GoalAction | undefined {
+  const match = /^\/goal(?:[ \t]+(.+))?$/i.exec(text.trim());
+  if (!match) return;
+  const args = match[1]?.trim();
+  if (!args) return { kind: 'get' };
+  if (args === 'resume' || args === 'pause' || args === 'clear') return { kind: args };
+  return { kind: 'set', objective: args };
+}
 // The release each protocol version began with, from 0.2.4 on: a client newer than its service signs in with
 // the service's number to have it upgrade (see the README). A new number adds its line here.
 export const PROTOCOL_HISTORY: Readonly<Record<string, number>> = {
@@ -508,7 +523,11 @@ export const eventPayloadSchema = z.discriminatedUnion('type', [
     persisted: z.boolean(),
     updatedAt: timestamp.optional(),
   }),
-  z.object({ type: z.literal('native.notice'), text: z.string() }),
+  z.object({
+    type: z.literal('native.notice'),
+    text: z.string(),
+    codexGoal: codexGoalSchema.nullable().optional(),
+  }),
   // The mode the CLI works in changed during the run: Claude entered plan mode by itself, or a plan was approved
   // and the mode chosen for it took over. The session keeps it for the turns that follow.
   z.object({ type: z.literal('native.mode'), permissionMode: permissionModeSchema }),

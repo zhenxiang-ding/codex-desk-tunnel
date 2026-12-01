@@ -195,6 +195,36 @@ test(
       });
       assert.equal(compacted, 'completed');
       assert.ok(compactEvents.some((e) => e.type === 'native.compact'));
+      // Closing a goal panel sends nothing. The same server-owned process
+      // receives the next automatic turn and accepts controls between turns.
+      async function goal(message, controlAfter, action) {
+        const controls = {};
+        const notices = [];
+        let replies = 0;
+        const result = await runCodexChat({
+          runtime: { cwd, env, file: cli, args },
+          thread,
+          message,
+          messageId: randomUUID(),
+          goalControls: controls,
+          signal: AbortSignal.timeout(20000),
+          bind: (id) => assert.equal(id, thread),
+          usage: () => {},
+          approve: async () => false,
+          emit: (event) => {
+            if (event.type === 'native.notice' && event.codexGoal !== undefined)
+              notices.push(event.codexGoal);
+            if (event.type === 'text.delta' && ++replies === controlAfter)
+              controls.goal({ kind: action }, randomUUID());
+          },
+        });
+        assert.equal(result, 'completed');
+        return notices.at(-1);
+      }
+      assert.equal((await goal('/goal finish the fixture', 2, 'pause')).status, 'paused');
+      assert.equal((await goal('/goal')).objective, 'finish the fixture');
+      assert.equal(await goal('/goal resume', 1, 'clear'), null);
+      assert.equal(await goal('/goal'), null);
     } finally {
       server.closeAllConnections();
       server.close();

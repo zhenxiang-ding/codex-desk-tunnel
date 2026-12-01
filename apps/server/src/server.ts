@@ -3,6 +3,7 @@ import { codexTerminalEvents } from './codex-terminal-events.ts';
 import { randomUUID, createHash, timingSafeEqual } from 'node:crypto';
 import { CodexAccount } from './codex-account.ts';
 import { runCodexChat } from './codex-chat.ts';
+import { parseGoalAction, type GoalAction } from '@cc-desk-tunnel/protocol';
 import { codexTitle, restoreCodexSessionInfo } from './codex-session-info.ts';
 import { skillMention } from '@cc-desk-tunnel/protocol';
 import { codexTerminal } from './codex-terminal.ts';
@@ -192,6 +193,7 @@ export type Run = {
   open?: Fragment;
   input?: NativeInput;
   controls: {
+    goal?: (action: GoalAction, messageId: string) => void;
     refresh?: (asked?: boolean) => Promise<void>;
     stopTask?: (taskId: string) => Promise<void>;
     backgroundTask?: (toolId: string) => Promise<boolean>;
@@ -818,6 +820,7 @@ export function createProxyServer(options: ServerOptions) {
           session.autoTitle && !compact && !store.lastCodexEvent(session.id, 'native.title'),
         compact,
         runtime,
+        goalControls: run.controls,
         choice: session.codex,
         skills:
           text.includes('[$') && codexAccount
@@ -1738,6 +1741,14 @@ export function createProxyServer(options: ServerOptions) {
     }
     if (session.activeRun) {
       const active = runs.get(command.sessionId);
+      const goal = codexAccount && command.type === 'message.send' && parseGoalAction(text);
+      if (goal && active?.controls.goal && peer) {
+        target(peer, session);
+        active.controls.goal(goal, command.requestId);
+        peer.subscriptions.add(command.sessionId);
+        emit(active, { type: 'message.user', messageId: command.requestId, text, scenario });
+        return;
+      }
       if (!options.claude || command.type !== 'message.send' || !active?.input)
         throw new DomainError('run_active', '当前会话正在运行。');
       if (active.controller.signal.aborted)
@@ -1790,7 +1801,8 @@ export function createProxyServer(options: ServerOptions) {
         !continued &&
         command.type === 'message.send'
       ) {
-        const title = codexTitle(text);
+        const goal = parseGoalAction(text);
+        const title = !goal || goal.kind === 'set' ? codexTitle(goal?.objective ?? text) : null;
         if (title)
           broadcast({ type: 'session.updated', session: store.renameNative(session.id, title) });
       }
