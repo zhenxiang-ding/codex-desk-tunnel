@@ -99,6 +99,7 @@ export class Service extends EventEmitter {
           this.projects = message.projects;
           this.connectionId = message.connectionId;
           this.version = message.version;
+          this.accountProvider = message.accountProvider;
           this.update = message.update;
           resolve();
         } else if (message.type === 'connection.error') {

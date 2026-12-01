@@ -2197,6 +2197,34 @@ export function App({
                 }}
               />
             )}
+            {codexMode && selected?.activeRun?.surface === 'terminal' && host.terminalClient && (
+              <div className="elsewhere-bar">
+                <button
+                  type="button"
+                  className="button"
+                  disabled={!connected || busy}
+                  onClick={() => setCodexSession({ session: selected })}
+                >
+                  返回 Codex 终端
+                </button>
+                <button
+                  type="button"
+                  className="button"
+                  disabled={!connected || busy}
+                  onClick={() =>
+                    void act(async () => {
+                      await client.request({
+                        type: 'terminal.close',
+                        sessionId: selected.id,
+                        terminalId: selected.activeRun!.id,
+                      });
+                    })
+                  }
+                >
+                  结束终端
+                </button>
+              </div>
+            )}
             {codexMode && signedOut && selected && (
               <button className="button" onClick={() => open('settings', 'account')}>
                 登录 Codex

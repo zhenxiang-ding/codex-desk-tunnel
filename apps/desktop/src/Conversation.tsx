@@ -317,9 +317,9 @@ function ToolRow({ tool, active, live }: { tool: Tool; active: boolean; live: Li
               </div>
             </>
           ) : (
-            tool.output && (
+            (tool.output || tool.exitCode != null) && (
               <>
-                <CopyButton text={tool.output} label="复制工具输出" />
+                {tool.output && <CopyButton text={tool.output} label="复制工具输出" />}
                 <pre className="tool-output" data-search-content>
                   {tool.exitCode !== null &&
                     tool.exitCode !== undefined &&
@@ -1415,7 +1415,7 @@ export default function Conversation({
                 <span
                   className={`running-dot${session.activeRun.activity === 'working' && connected ? ' breathing' : ''}`}
                 />
-                {`${terminalState(session.activeRun.activity)} · 进展随后显示在这里，关闭终端后可以在这里接着聊`}
+                {`${terminalState(session.activeRun.activity)} · 进展显示在这里，结束终端后可以在这里接着聊`}
               </div>
             )}
             {session.activeRun &&

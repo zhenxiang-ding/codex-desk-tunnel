@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { PROTOCOL_VERSION } from '@cc-desk-tunnel/protocol';
 
-test('the embedded Codex terminal relays keys, acknowledges rendered output and closes its own PTY', async ({
+test('the embedded Codex terminal relays keys, acknowledges rendered output and leaves its PTY running when the window closes', async ({
   page,
 }) => {
   const sessionId = randomUUID();
@@ -13,6 +13,7 @@ test('the embedded Codex terminal relays keys, acknowledges rendered output and 
     bytes?: number;
     terminalId?: string;
     runtime?: string;
+    keepRunning?: boolean;
   }[] = [];
   await page.routeWebSocket('**/codex-terminal-test', (socket) => {
     socket.onMessage((raw) => {
@@ -87,6 +88,8 @@ test('the embedded Codex terminal relays keys, acknowledges rendered output and 
     .toBe('hello\x1b');
   await page.getByRole('dialog').getByRole('button', { name: '关闭' }).click();
   await expect
-    .poll(() => calls.filter((f) => f.type === 'terminal.close').map((f) => f.terminalId))
-    .toEqual([terminalId]);
+    .poll(() =>
+      calls.filter((f) => f.type === 'terminal.close').map((f) => [f.terminalId, f.keepRunning]),
+    )
+    .toEqual([[terminalId, true]]);
 });

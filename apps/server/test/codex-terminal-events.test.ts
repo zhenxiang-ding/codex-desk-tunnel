@@ -1,0 +1,83 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { randomUUID } from 'node:crypto';
+import { eventPayloadSchema, type EventPayload } from '@cc-desk-tunnel/protocol';
+import { codexTerminalEvents } from '../src/codex-terminal-events.ts';
+import { transcript } from '../../desktop/src/transcript.ts';
+import { describe } from '../../desktop/src/activity.ts';
+
+test('native command turns share the desktop transcript across a goal continuation', () => {
+  const events: EventPayload[] = [],
+    states: string[] = [],
+    bound: string[] = [];
+  const threadId = randomUUID(),
+    sessionId = randomUUID(),
+    runId = randomUUID();
+  const accept = codexTerminalEvents(
+    '/work',
+    undefined,
+    (id) => bound.push(id),
+    (event) => events.push(eventPayloadSchema.parse(event)),
+    (s) => states.push(s),
+  );
+  const send = (frame: unknown, cli = false) => accept(JSON.stringify(frame), cli);
+  const note = (method: string, params: object) =>
+    send({ method, params: { threadId, ...params } });
+  send({ id: 1, method: 'thread/start', params: {} }, true);
+  send({
+    id: 1,
+    result: {
+      thread: {
+        id: threadId,
+        cwd: '/work',
+        turns: [{ items: [{ type: 'agentMessage', text: 'old' }] }],
+      },
+    },
+  });
+  note('thread/goal/updated', { goal: { objective: '验证构建', status: 'active' } });
+  note('turn/started', { turn: { id: 'turn1' } });
+  const user = { id: 'q', type: 'userMessage', content: [{ type: 'text', text: '运行构建' }] };
+  note('item/started', { item: user });
+  note('item/completed', { item: user });
+  const command = 'npm run build\n' + 'x'.repeat(32000);
+  const shell = { id: 'sh', type: 'commandExecution', command };
+  const output = '完整输出\n'.repeat(14000);
+  note('item/started', { item: shell });
+  note('item/commandExecution/outputDelta', { itemId: 'sh', delta: output.slice(0, 33000) });
+  note('item/completed', {
+    item: { ...shell, status: 'completed', aggregatedOutput: output, exitCode: 0 },
+  });
+  note('turn/completed', { turn: { status: 'completed' } });
+  note('turn/started', { turn: { id: 'turn2' } });
+  note('item/agentMessage/delta', { itemId: 'answer', delta: '构建' });
+  note('item/completed', { item: { id: 'answer', type: 'agentMessage', text: '构建通过' } });
+  note('turn/completed', { turn: { status: 'completed' } });
+  send({
+    method: 'item/agentMessage/delta',
+    params: { threadId: randomUUID(), itemId: 'other', delta: 'other device' },
+  });
+  assert.deepEqual(bound, [threadId]);
+  assert.deepEqual(states, ['working', 'idle', 'working', 'idle']);
+  const ui = transcript(
+    events.map((payload, sequence) => ({
+      payload,
+      sequence,
+      sessionId,
+      runId,
+      createdAt: new Date().toISOString(),
+    })),
+  );
+  assert.deepEqual(
+    ui.flatMap((i) => (i.kind === 'user' ? [i.text] : [])),
+    ['运行构建'],
+  );
+  assert.deepEqual(
+    ui.flatMap((i) => (i.kind === 'assistant' ? [i.text] : [])),
+    ['构建通过'],
+  );
+  const tool = ui.find((i) => i.kind === 'tool')!;
+  assert.equal(describe(tool, false).subject, 'npm run build');
+  assert.equal(tool.input, command);
+  assert.equal(tool.output, output);
+  assert.equal(tool.exitCode, 0);
+});

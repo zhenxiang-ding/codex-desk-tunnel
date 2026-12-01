@@ -1,7 +1,7 @@
+import { CodexItems, type CodexItem } from './codex-items.ts';
 import { configuredPermissions, memoryPreference } from './codex-account.ts';
 import { codexTitle, compactedCodexUsage, titlePrompt } from './codex-session-info.ts';
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import {
   codexTokensSchema,
@@ -16,29 +16,6 @@ import type { codexTerminal } from './codex-terminal.ts';
 type Runtime = Pick<ReturnType<typeof codexTerminal>, 'args' | 'file' | 'cwd' | 'env'> & {
   instructions?: string;
 };
-interface Item {
-  type: string;
-  id: string;
-  text?: string;
-  summary?: string[];
-  command?: string;
-  aggregatedOutput?: string;
-  exitCode?: number;
-  status?: string;
-  changes?: unknown;
-  tool?: string;
-  server?: string;
-  arguments?: unknown;
-  result?: unknown;
-  error?: unknown;
-  query?: string;
-  results?: unknown;
-  contentItems?: unknown;
-  path?: string;
-  prompt?: string;
-  agentsStates?: unknown;
-  success?: boolean;
-}
 interface Chat {
   runtime: Runtime;
   compact?: boolean;
@@ -131,30 +108,8 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
     } else child.kill();
   };
   signal.addEventListener('abort', stop, { once: true });
-  const textIds = new Map<string, string>(),
-    streamed = new Set<string>(),
-    tools = new Set<string>();
-  const text = (id: string, type: 'thinking.delta' | 'text.delta', value?: string) => {
-    if (!value) return;
-    if (!textIds.has(id)) textIds.set(id, randomUUID());
-    for (let i = 0; i < value.length; i += 8192)
-      emit({ type, messageId: textIds.get(id)!, text: value.slice(i, i + 8192) });
-  };
-  const tool = (id: string, name: string, input: unknown) => {
-    if (tools.has(id)) return;
-    tools.add(id);
-    emit({ type: 'tool.requested', toolId: id, name, input: print(input), target: 'Linux' });
-  };
-  const item = (i: Item, done: boolean) => {
-    if (i.type === 'agentMessage' || i.type === 'plan' || i.type === 'reasoning') {
-      if (done && !streamed.has(i.id))
-        text(
-          i.id,
-          i.type === 'reasoning' ? 'thinking.delta' : 'text.delta',
-          i.type === 'reasoning' ? i.summary?.join('\n') : i.text,
-        );
-      return;
-    }
+  const items = new CodexItems(emit);
+  const item = (i: CodexItem, done: boolean) => {
     if (i.type === 'contextCompaction') {
       if (done) {
         sawCompact = true;
@@ -167,42 +122,17 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
       }
       return;
     }
-    const fields: Record<string, [string, unknown, unknown]> = {
-      commandExecution: ['Shell', i.command, i.aggregatedOutput],
-      fileChange: ['文件修改', i.changes, i.changes],
-      mcpToolCall: [
-        (i.server ?? 'MCP') + ' / ' + (i.tool ?? '工具'),
-        i.arguments,
-        i.error ?? i.result,
-      ],
-      dynamicToolCall: [i.tool ?? '工具', i.arguments, i.contentItems],
-      webSearch: ['网页搜索', i.query, i.results],
-      imageView: ['查看图片', i.path, i.path],
-      imageGeneration: ['生成图片', i.prompt, i.status],
-      collabAgentToolCall: ['子代理 · ' + (i.tool ?? '任务'), i.prompt, i.agentsStates],
-    };
-    const entry = fields[i.type];
-    if (!entry) return;
+    if (['agentMessage', 'plan', 'reasoning', 'userMessage'].includes(i.type)) {
+      items.item(i, done);
+      return;
+    }
     if (!done && !runningTools.size) {
       elapsed = activeMs();
       startedAt = null;
     }
     if (!done) runningTools.add(i.id);
     if (done && runningTools.delete(i.id) && !runningTools.size) startedAt = performance.now();
-    tool(i.id, entry[0], entry[1]);
-    if (done)
-      emit({
-        type: 'tool.result',
-        toolId: i.id,
-        status:
-          i.status === 'declined'
-            ? 'denied'
-            : i.status === 'failed' || i.success === false || i.error
-              ? 'failed'
-              : 'completed',
-        exitCode: i.exitCode ?? null,
-        output: print(entry[2]),
-      });
+    items.item(i, done);
   };
   request('initialize', {
     clientInfo: { name: 'codex_desk_tunnel', version: '1' },
@@ -221,7 +151,11 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
           )
         ) {
           const command = frame.method === 'item/commandExecution/requestApproval';
-          tool(p.itemId, command ? 'Shell' : '文件修改', p.command ?? p.grantRoot ?? p.reason);
+          items.tool(
+            p.itemId,
+            command ? 'Shell' : '文件修改',
+            p.command ?? p.grantRoot ?? p.reason,
+          );
           const reason = print(
             [p.reason, p.command ?? p.grantRoot].filter(Boolean).join('\n'),
           ).slice(0, 4000);
@@ -360,21 +294,14 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
         case 'item/plan/delta':
         case 'item/reasoning/summaryTextDelta':
           if (p.delta && startedAt !== null) firstText ??= Math.round(activeMs());
-          streamed.add(p.itemId);
-          text(
+          items.delta(
             p.itemId,
             frame.method.includes('reasoning') ? 'thinking.delta' : 'text.delta',
             p.delta,
           );
           break;
         case 'item/commandExecution/outputDelta':
-          for (let i = 0; i < p.delta.length; i += 8192)
-            emit({
-              type: 'tool.output',
-              toolId: p.itemId,
-              stream: 'stdout',
-              text: p.delta.slice(i, i + 8192),
-            });
+          items.output(p.itemId, p.delta);
           break;
         case 'model/rerouted':
           if (typeof p.toModel === 'string') model = p.toModel;

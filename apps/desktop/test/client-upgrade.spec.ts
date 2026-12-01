@@ -71,6 +71,10 @@ async function refusedBy(page: Page, refusal: Refusal, probe: unknown = { status
             progress = callback;
             return () => {};
           },
+          upgradeService: async (config: { checkOnly?: boolean }) => {
+            calls.push(['service upgrade', config.checkOnly]);
+            return { version: '9.9.10' };
+          },
           installUpdate: (version?: string) => {
             calls.push(['install', version]);
             return new Promise((resolve, fail) => {
@@ -170,4 +174,17 @@ test('a service still fetching the installer is asked again until it holds it, a
   await expect(page.getByRole('button', { name: '升级客户端到 9.9.9' })).toBeVisible();
   await expect(page.getByRole('alert')).not.toContainText('正在下载');
   expect((await calls(page)).filter(([call]) => call === 'probe')).toHaveLength(1);
+});
+
+test('checking the service from the login form only offers the confirmed target', async ({
+  page,
+}) => {
+  await refusedBy(
+    page,
+    { release: '9.9.9', preparing: null },
+    { status: 'ready', service: '9.9.9' },
+  );
+  await page.getByRole('button', { name: '检查服务端更新' }).click();
+  await expect(page.getByRole('button', { name: '升级服务端到 9.9.10' })).toBeVisible();
+  expect(await calls(page)).toEqual([['probe'], ['service upgrade', true]]);
 });

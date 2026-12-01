@@ -158,6 +158,10 @@ export default function Launcher({ signIns }: { signIns: SignIns }) {
           if (active && result?.status === 'refused' && result.service === ended?.service)
             setSince(result);
           if (!active) return;
+          if (result?.status === 'ready' && result.service === version) {
+            void start(form);
+            return;
+          }
           setAsked((count) => count + 1);
         });
       },

@@ -427,7 +427,7 @@ export default function Composer({
           windows={isWindowsPath(session.projectPath)}
           placeholder={
             session.activeRun?.surface === 'terminal'
-              ? '会话在终端中打开，关闭终端后可以在这里接着聊'
+              ? '会话在终端中打开，结束终端后可以在这里接着聊'
               : '随心输入…'
           }
           value={draft}

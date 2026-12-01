@@ -650,7 +650,7 @@ function usage(summary) {
 }
 
 // Shows the session's terminal until it ends, taking it up again after the connection is lost. Closing the window
-// ends it too, as it would a local CLI.
+// detaches a Codex terminal so a connected desktop can continue to follow it.
 async function show(config, values, service, session, fresh) {
   const shown = values.codex ? { runtime: 'codex' } : {};
   let closing = false;
@@ -659,7 +659,14 @@ async function show(config, values, service, session, fresh) {
     closing = true;
     const ending = shown.terminalId
       ? service
-          .request({ type: 'terminal.close', sessionId: session.id, terminalId: shown.terminalId })
+          .request({
+            type: 'terminal.close',
+            sessionId: session.id,
+            terminalId: shown.terminalId,
+            ...((shown.runtime === 'codex' || service.accountProvider === 'codex') && {
+              keepRunning: true,
+            }),
+          })
           .catch(() => {})
       : Promise.resolve();
     await Promise.race([ending, new Promise((resolve) => setTimeout(resolve, 3000))]);

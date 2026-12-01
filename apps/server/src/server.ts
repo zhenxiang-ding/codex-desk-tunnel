@@ -1,3 +1,5 @@
+import { codexTerminalBridge } from './codex-terminal-bridge.ts';
+import { codexTerminalEvents } from './codex-terminal-events.ts';
 import { randomUUID, createHash, timingSafeEqual } from 'node:crypto';
 import { CodexAccount } from './codex-account.ts';
 import { runCodexChat } from './codex-chat.ts';
@@ -205,6 +207,7 @@ type Terminal = {
   owner?: Peer;
   device: string;
   process?: NativeTerminal;
+  open?: Fragment;
   idle?: ReturnType<typeof setTimeout>;
   // How the terminal continues its session: the native session's messages already recorded and the last of them, its
   // own files and how far its hooks were read, what its CLI was last doing, the time of the last of its turns' events
@@ -683,13 +686,13 @@ export function createProxyServer(options: ServerOptions) {
     }
   }
   // Records what has arrived of the output the run is in the middle of.
-  function settle(run: Run) {
+  function settle(run: Pick<Run, 'sessionId' | 'id' | 'open'>) {
     const open = run.open;
     if (!open) return;
     run.open = undefined;
     record(run.sessionId, run.id, open);
   }
-  function emit(run: Run, payload: EventPayload) {
+  function emit(run: Pick<Run, 'sessionId' | 'id' | 'open'>, payload: EventPayload) {
     // A background task's word of itself is for whoever is watching now.
     if (payload.type === 'native.progress') {
       broadcast(
@@ -1135,7 +1138,14 @@ export function createProxyServer(options: ServerOptions) {
     const terminal = terminals.get(command.sessionId);
     if (!terminal || terminal.id !== command.terminalId)
       throw new DomainError('terminal_inactive', '终端已结束。');
-    if (terminal.owner !== peer) throw new DomainError('not_owner', '终端属于另一连接。');
+    if (terminal.owner !== peer && (terminal.owner || terminal.device !== peer.device?.id))
+      throw new DomainError('not_owner', '终端属于另一连接。');
+    if (command.keepRunning && terminal.runtime === 'codex') {
+      terminal.owner = undefined;
+      clearTimeout(terminal.idle);
+      terminal.process?.detach();
+      return;
+    }
     await terminal.process?.close();
   }
   // The terminal occupies its session like a run does, so other connections see it as busy.
@@ -1182,6 +1192,7 @@ export function createProxyServer(options: ServerOptions) {
       },
     };
     terminals.set(current.sessionId, current);
+    let bridge: Awaited<ReturnType<typeof codexTerminalBridge>> | undefined;
     try {
       const { NativeTerminal, terminalArguments, terminalEnvironment } =
         await import('./native-terminal.ts');
@@ -1227,15 +1238,44 @@ export function createProxyServer(options: ServerOptions) {
         );
         completeOnboarding();
       }
+      const originalThread = store.codexThread(session.id);
+      if (codex) {
+        const observe = codexTerminalEvents(
+          codex.cwd,
+          originalThread,
+          (thread) => store.bindCodexThread(session.id, thread),
+          (event) => {
+            if (event.type === 'message.user') {
+              const row = store.get(session.id).session;
+              const title = codexTitle(event.text);
+              if (row.autoTitle && row.title === '新会话' && title) {
+                store.renameNative(session.id, title);
+                updated(session.id);
+              }
+            }
+            if (event.type === 'codex.usage') store.codexUsage(session.id, event.total);
+            emit(current, event);
+          },
+          (activity) => {
+            if (activity === current.continued.activity) return;
+            current.continued.activity = activity;
+            emit(current, {
+              type: 'run.status',
+              status: 'running',
+              surface: 'terminal',
+              activity,
+              connectionId: peer.id,
+            });
+          },
+        );
+        bridge = await codexTerminalBridge(codex, observe);
+      }
       if (closing || peer.socket.readyState !== WebSocket.OPEN)
         throw new Error('Connection closed');
       current.process = new NativeTerminal(
         codex?.file ?? options.claude.executable,
-        (codex
-          ? [
-              ...codex.args,
-              ...(store.codexThread(session.id) ? ['resume', store.codexThread(session.id)!] : []),
-            ]
+        (bridge
+          ? [...bridge.args, ...(originalThread ? ['resume', originalThread] : [])]
           : undefined) ??
           terminalArguments(options.claude, session, reach, {
             resume,
@@ -1246,7 +1286,7 @@ export function createProxyServer(options: ServerOptions) {
           cwd,
           cols: command.cols,
           rows: command.rows,
-          env: codex?.env ?? terminalEnvironment(options.claude, process.env, reach),
+          env: bridge?.env ?? terminalEnvironment(options.claude, process.env, reach),
           status: codex ? undefined : (activity) => void heardTerminal(current, false, activity),
           screen: {
             detached: () => {
@@ -1257,7 +1297,10 @@ export function createProxyServer(options: ServerOptions) {
                   terminalId: current.id,
                   reason: 'stalled',
                 });
-              detachTerminal(current);
+              if (current.runtime === 'codex') {
+                current.owner = undefined;
+                current.process?.detach();
+              } else detachTerminal(current);
             },
           },
         },
@@ -1272,6 +1315,8 @@ export function createProxyServer(options: ServerOptions) {
           }),
         async (exitCode) => {
           if (terminals.get(current.sessionId) !== current) return;
+          bridge?.close();
+          settle(current);
           clearTimeout(current.idle);
           if (!codex) {
             const { hooksPath, settingsPath, statusPath } = current.continued;
@@ -1296,7 +1341,7 @@ export function createProxyServer(options: ServerOptions) {
             rmSync(hooksPath, { force: true });
             rmSync(statusPath, { force: true });
           }
-          store.append(current.sessionId, current.id, {
+          record(current.sessionId, current.id, {
             type: 'run.status',
             status: codex && exitCode !== 0 ? 'failed' : 'completed',
             surface: 'terminal',
@@ -1315,7 +1360,7 @@ export function createProxyServer(options: ServerOptions) {
           if (!codex && compactions.settings.enabled) armCompaction(current.sessionId);
         },
       );
-      store.append(command.sessionId, current.id, {
+      record(command.sessionId, current.id, {
         type: 'run.status',
         status: 'running',
         surface: 'terminal',
@@ -1333,6 +1378,7 @@ export function createProxyServer(options: ServerOptions) {
       }
       send(peer, { type: 'terminal.opened', sessionId: command.sessionId, terminalId: current.id });
     } catch {
+      bridge?.close();
       await current.process?.close();
       if (!current.process) {
         rmSync(current.continued.settingsPath, { force: true });
@@ -2125,7 +2171,7 @@ export function createProxyServer(options: ServerOptions) {
         ];
         // The history ends where the run's unfinished output begins.
         {
-          const run = runs.get(command.sessionId);
+          const run = runs.get(command.sessionId) ?? terminals.get(command.sessionId);
           if (run?.open)
             messages.push({
               type: 'session.fragment',
@@ -2536,7 +2582,10 @@ export function createProxyServer(options: ServerOptions) {
     for (const terminal of terminals.values())
       if (terminal.owner !== peer) continue;
       // A client that said it is leaving closed its window: the terminal ends, as a local CLI's would.
-      else if (!peer.left) detachTerminal(terminal);
+      else if (terminal.runtime === 'codex' && (seats.get(terminal.device)?.peers.size ?? 0) > 1) {
+        terminal.owner = undefined;
+        terminal.process?.detach();
+      } else if (!peer.left) detachTerminal(terminal);
       else {
         const task = terminal.process?.close();
         if (task) track(task);

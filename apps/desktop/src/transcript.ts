@@ -174,7 +174,7 @@ export function transcript(events: SessionEvent[]): TranscriptItem[] {
         }[payload.status];
         tool.state = payload.status;
         tool.endedAt = at;
-        tool.output = payload.output;
+        tool.output = payload.output || tool.liveOutput;
         tool.exitCode = payload.exitCode;
       }
     }

@@ -1,0 +1,170 @@
+import { randomUUID } from 'node:crypto';
+import {
+  codexTokensSchema,
+  type EventPayload,
+  type TerminalActivity,
+} from '@cc-desk-tunnel/protocol';
+import { CodexItems } from './codex-items.ts';
+import { codexTitle } from './codex-session-info.ts';
+
+// Observe the CLI's own RPC connection. Responses that hydrate old turns on resume are never replayed.
+export function codexTerminalEvents(
+  cwd: string,
+  initial: string | undefined,
+  bind: (id: string) => void,
+  emit: (event: EventPayload) => void,
+  activity: (value: TerminalActivity) => void,
+) {
+  let thread = initial,
+    model: string | undefined,
+    goal: string | undefined;
+  let bound = initial;
+  let items = new CodexItems(emit);
+  const users = new Set<string>();
+  const opening = new Set<string | number>();
+  const commands = new Map<string | number, { threadId: string; text: string }>();
+  let lastTotal: number | undefined;
+  return (line: string, fromCli: boolean) => {
+    const frame = JSON.parse(line);
+    const p = frame.params;
+    if (fromCli) {
+      if (['thread/start', 'thread/resume', 'thread/fork'].includes(frame.method) && !p?.ephemeral)
+        opening.add(frame.id);
+      if (thread && p?.threadId === thread) {
+        let text: string | undefined;
+        if (frame.method === 'thread/goal/set') text = '/goal ' + (p.objective ?? p.status ?? '');
+        if (frame.method === 'thread/goal/clear') text = '/goal clear';
+        if (frame.method === 'thread/compact/start') text = '/compact';
+        if (frame.method === 'review/start')
+          text = '/review ' + (p.target?.instructions ?? p.target?.type ?? '');
+        if (text) commands.set(frame.id, { threadId: thread, text: text.trimEnd() });
+      }
+      return;
+    }
+    if (!frame.method && commands.has(frame.id)) {
+      const command = commands.get(frame.id)!;
+      commands.delete(frame.id);
+      if (!frame.error && command.threadId === thread)
+        emit({
+          type: 'message.user',
+          messageId: randomUUID(),
+          scenario: 'chat',
+          text: command.text,
+        });
+      return;
+    }
+    if (!frame.method && opening.delete(frame.id)) {
+      const opened = frame.result?.thread;
+      if (!opened) return;
+      if (opened.id !== thread && opened.cwd !== cwd) {
+        thread = undefined;
+        emit({
+          type: 'native.notice',
+          text: '终端已切换到其他工作目录。该线程的对话保存在它自己的历史中。',
+        });
+        return;
+      }
+      if (opened.id !== thread) {
+        lastTotal = undefined;
+        goal = undefined;
+      }
+      thread = opened.id;
+      model = frame.result.model;
+      return;
+    }
+    if (!thread || p?.threadId !== thread) return;
+    if (bound !== thread && ['turn/started', 'thread/goal/updated'].includes(frame.method)) {
+      bind(thread);
+      bound = thread;
+    }
+    switch (frame.method) {
+      case 'thread/status/changed':
+        if (p.status?.type === 'active')
+          activity(p.status.activeFlags?.length ? 'waiting' : 'working');
+        else if (p.status?.type === 'idle') activity('idle');
+        break;
+      case 'turn/started':
+        items = new CodexItems(emit);
+        users.clear();
+        activity('working');
+        break;
+      case 'turn/completed':
+        if (p.turn?.error?.message) emit({ type: 'native.notice', text: p.turn.error.message });
+        activity('idle');
+        break;
+      case 'item/commandExecution/requestApproval':
+      case 'item/fileChange/requestApproval':
+      case 'item/permissions/requestApproval':
+      case 'item/tool/requestUserInput':
+        activity('waiting');
+        break;
+      case 'item/started':
+      case 'item/completed': {
+        const item = p.item,
+          done = frame.method === 'item/completed';
+        if (item.type === 'userMessage') {
+          if (users.has(item.id)) break;
+          const text = item.content
+            .map(
+              (v: { text?: string; name?: string; path?: string }) =>
+                v.text ?? v.path ?? v.name ?? '',
+            )
+            .filter(Boolean)
+            .join('\n');
+          if (text) {
+            users.add(item.id);
+            emit({ type: 'message.user', messageId: randomUUID(), scenario: 'chat', text });
+          }
+        } else if (item.type === 'contextCompaction' && done)
+          emit({ type: 'native.compact', trigger: 'terminal', previousTokens: null });
+        else items.item(item, done);
+        break;
+      }
+      case 'item/agentMessage/delta':
+      case 'item/plan/delta':
+      case 'item/reasoning/summaryTextDelta':
+        items.delta(
+          p.itemId,
+          frame.method.includes('reasoning') ? 'thinking.delta' : 'text.delta',
+          p.delta,
+        );
+        break;
+      case 'item/commandExecution/outputDelta':
+        items.output(p.itemId, p.delta);
+        break;
+      case 'thread/name/updated': {
+        const title = codexTitle(p.threadName);
+        if (title) emit({ type: 'native.title', title });
+        break;
+      }
+      case 'thread/goal/updated': {
+        const next = p.goal.status + '\n' + p.goal.objective;
+        if (next !== goal)
+          emit({ type: 'native.notice', text: `目标（${p.goal.status}）· ${p.goal.objective}` });
+        goal = next;
+        break;
+      }
+      case 'thread/goal/cleared':
+        goal = undefined;
+        emit({ type: 'native.notice', text: '已清除会话目标。' });
+        break;
+      case 'thread/tokenUsage/updated': {
+        const total = codexTokensSchema.safeParse(p.tokenUsage?.total);
+        const last = codexTokensSchema.safeParse(p.tokenUsage?.last);
+        if (total.success && last.success) {
+          emit({
+            type: 'codex.usage',
+            model,
+            threadId: thread,
+            total: total.data,
+            last: last.data,
+            ...(lastTotal === total.data.totalTokens ? { contextOnly: true } : {}),
+            window: p.tokenUsage.modelContextWindow ?? null,
+          });
+          lastTotal = total.data.totalTokens;
+        }
+        break;
+      }
+    }
+  };
+}

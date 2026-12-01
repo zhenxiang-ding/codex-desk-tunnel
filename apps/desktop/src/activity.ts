@@ -5,6 +5,7 @@ export type Category = 'command' | 'edit' | 'read' | 'search' | 'web' | 'agent' 
 
 const categories: Record<string, Category> = {
   Bash: 'command',
+  Shell: 'command',
   PowerShell: 'command',
   Edit: 'edit',
   MultiEdit: 'edit',
@@ -100,13 +101,20 @@ export function summarize(work: Work, active: boolean, latest: boolean) {
       );
   let label: string;
   if (waiting) label = waiting.name === 'AskUserQuestion' ? '等待回答' : '等待审批';
-  else if (running.length)
+  else if (running.length === 1 && running[0].name === 'Shell') {
+    const step = describe(running[0], active);
+    label = step.verb + ' ' + step.subject;
+  } else if (running.length)
     label = `正在${[...new Set(running.map((tool) => words[categoryOf(tool)][2]))].slice(0, 2).join('、')}`;
   else if (!tools.length) label = active && latest ? '正在思考' : '思考';
   else {
     const counts = new Map<Category, number>();
     for (const tool of tools) counts.set(categoryOf(tool), (counts.get(categoryOf(tool)) ?? 0) + 1);
     label = [...counts].map(([category, count]) => words[category][3](count)).join('，');
+    if (tools.length === 1 && tools[0].name === 'Shell') {
+      const step = describe(tools[0], active);
+      label = step.verb + ' ' + step.subject;
+    }
     const failed = tools.filter((tool) => ['failed', 'unknown'].includes(tool.state)).length;
     if (failed) label += `，${failed} 项未成功`;
   }

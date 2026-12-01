@@ -50,7 +50,9 @@ export default function CodexTerminal({
     };
     const end = () => {
       if (terminalId && client.socket === socket && socket.readyState === WebSocket.OPEN)
-        void client.request({ type: 'terminal.close', sessionId, terminalId }).catch(() => {});
+        void client
+          .request({ type: 'terminal.close', sessionId, terminalId, keepRunning: true })
+          .catch(() => {});
       terminalId = undefined;
     };
     const receive = (message: Extract<ServerMessage, { terminalId: string }>) => {
