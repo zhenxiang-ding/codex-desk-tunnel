@@ -99,7 +99,11 @@ export function transcript(events: SessionEvent[]): TranscriptItem[] {
     if (payload.type === 'message.delivery') {
       const item = byId.get(payload.messageId);
       if (item?.kind === 'user') item.delivery = payload.status;
-      if (item?.kind === 'user' && payload.status !== 'queued' && queued.delete(item.id)) {
+      if (
+        item?.kind === 'user' &&
+        ['received', 'not_sent', 'unconfirmed'].includes(payload.status) &&
+        queued.delete(item.id)
+      ) {
         item.at = at;
         items.push(item);
       }

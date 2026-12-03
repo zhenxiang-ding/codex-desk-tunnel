@@ -115,7 +115,7 @@ async function fixture(t: TestContext, stepMs = 2, graceMs?: number, codex = fal
   return { directory, server, url, clients, connect, create };
 }
 
-test('Codex queues messages FIFO on the service, including across reconnect and duplicate submission', async (t) => {
+test('Codex owns follow-up turns on one app-server across reconnects and duplicate submission', async (t) => {
   // Only the SSH door and Codex executable are stand-ins. Use real WebSockets, persistence and turn RPCs.
   t.mock.method(Door.prototype, 'start', async function (this: Door) {
     this.ssh = { configPath: join(this.directory, 'test-config') };
@@ -124,17 +124,41 @@ test('Codex queues messages FIFO on the service, including across reconnect and 
   const script = `
     const fs = require('node:fs'), thread = '10000000-0000-4000-8000-000000000009';
     const send = v => console.log(JSON.stringify(v));
+    const queue = [];
+    let turn;
+    const note = (method, params) => send({method, params:{threadId:thread,...params}});
+    function start(params) {
+      const text = params.input[0].text;
+      turn = {id:params.clientUserMessageId,status:'completed'};
+      fs.appendFileSync('order', text + '\\n');
+      note('turn/started', {turn});
+      note('item/started', {item:{type:'userMessage',clientId:params.clientUserMessageId}});
+      const finish = () => {
+        note('turn/completed', {turn});
+        turn = null;
+        if (queue.length) start(queue.shift());
+      };
+      if (text === 'first' || text === 'hold') {
+        const timer = setInterval(() => { if (fs.existsSync('release-' + text)) { clearInterval(timer); finish(); } }, 10);
+      } else finish();
+    }
     require('node:readline').createInterface({input:process.stdin}).on('line', raw => {
       const {id,method,params} = JSON.parse(raw);
       if (id == null) return;
       if (method === 'turn/start') {
-        const text = params.input[0].text, turn = {id:params.clientUserMessageId,status:'completed'};
-        fs.appendFileSync('order', text + '\\n');
-        send({id,result:{turn}});
-        const finish = () => send({method:'turn/completed',params:{threadId:thread,turn}});
-        if (text === 'first' || text === 'hold') {
-          const timer = setInterval(() => { if (fs.existsSync('release-' + text)) {clearInterval(timer);finish();} },10);
-        } else finish();
+        fs.appendFileSync('starts', 'start\\n');
+        send({id,result:{turn:{id:params.clientUserMessageId}}});
+        start(params);
+      } else if (method === 'thread/queue/add') {
+        queue.push(params);
+        send({id,result:{queuedSubmission:{id:params.clientUserMessageId}}});
+        if (!turn) start(queue.shift());
+      } else if (method === 'thread/queue/delete') {
+        queue.splice(queue.findIndex(entry => entry.clientUserMessageId === params.queuedSubmissionId),1);
+        send({id,result:{}});
+      } else if (method === 'turn/interrupt') {
+        send({id,result:{}});
+        note('turn/completed',{turn:{...turn,status:'interrupted'}});
       } else send({id,result:{data:[],config:{},thread:{id:thread,name:'test'}}});
     });`;
   const patched = t.mock.method(
@@ -175,9 +199,17 @@ test('Codex queues messages FIFO on the service, including across reconnect and 
   await waitDone();
   const order = () => readFileSync(join(cwd, 'order'), 'utf8').trim().split('\n');
   assert.deepEqual(order(), ['first', 'second', 'third']);
+  assert.equal(readFileSync(join(cwd, 'starts'), 'utf8').trim(), 'start');
   await send('hold');
   const never = randomUUID();
   await send('never', never);
+  await client.wait(
+    (m) =>
+      m.type === 'session.event' &&
+      m.event.payload.type === 'message.delivery' &&
+      m.event.payload.messageId === never &&
+      m.event.payload.status === 'queued',
+  );
   const runId = f.server.store.get(sessionId).session.activeRun!.id;
   await client.request({ type: 'run.cancel', sessionId, runId });
   await waitDone();

@@ -1203,18 +1203,12 @@ export function App({
       show(response.sessionId);
     });
   }
-  async function send(text = draft, steer = false) {
+  async function send(text = draft) {
     if (!selected || !text.trim() || inputDisabled) return;
     const sessionId = selected.id;
     setSlashOpen(false);
     await act(async () => {
-      await client.request({
-        type: 'message.send',
-        sessionId,
-        text,
-        scenario,
-        ...(steer && selected.activeRun && { steerRunId: selected.activeRun.id }),
-      });
+      await client.request({ type: 'message.send', sessionId, text, scenario });
       setDraft(sessionId, '');
     });
   }
@@ -2320,8 +2314,8 @@ export function App({
                 nativeSession={nativeSession}
                 metrics={metrics}
                 quota={quota}
-                send={(text, steer) => {
-                  void send(text, steer);
+                send={(text) => {
+                  void send(text);
                 }}
                 resume={stopped && !inputDisabled ? resume : undefined}
                 compact={() => {

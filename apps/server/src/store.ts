@@ -149,13 +149,10 @@ export class SessionStore {
             this.append(session.id, runId, {
               type: 'message.delivery',
               messageId,
-              status: (
-                event.payload.queuedFollowUp
-                  ? delivery.status === 'queued'
-                  : delivery.status === 'submitted'
-              )
-                ? 'not_sent'
-                : 'unconfirmed',
+              status:
+                !event.payload.queuedFollowUp && delivery.status === 'submitted'
+                  ? 'not_sent'
+                  : 'unconfirmed',
             });
         }
         for (const event of events) {

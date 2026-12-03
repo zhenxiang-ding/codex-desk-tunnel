@@ -3,7 +3,7 @@ import { codexTerminalBridge } from './codex-terminal-bridge.ts';
 import { codexTerminalEvents } from './codex-terminal-events.ts';
 import { randomUUID, createHash, timingSafeEqual } from 'node:crypto';
 import { CodexAccount } from './codex-account.ts';
-import { runCodexChat } from './codex-chat.ts';
+import { runCodexChat, type CodexInbox } from './codex-chat.ts';
 import { parseGoalAction, type GoalAction } from '@cc-desk-tunnel/protocol';
 import { codexTitle, restoreCodexSessionInfo } from './codex-session-info.ts';
 import { skillMention } from '@cc-desk-tunnel/protocol';
@@ -193,10 +193,9 @@ export type Run = {
   // Output still arriving in pieces: sent on as it comes, recorded once it is whole.
   open?: Fragment;
   input?: NativeInput;
-  codexQueue?: { messageId: string; text: string }[];
+  codexInbox?: CodexInbox;
   controls: {
     goal?: (action: GoalAction, messageId: string) => void;
-    steer?: (text: string, messageId: string) => void;
     refresh?: (asked?: boolean) => Promise<void>;
     stopTask?: (taskId: string) => Promise<void>;
     backgroundTask?: (toolId: string) => Promise<boolean>;
@@ -785,7 +784,7 @@ export function createProxyServer(options: ServerOptions) {
   function finish(run: Run, status: 'completed' | 'cancelled' | 'failed', reason?: string) {
     if (runs.get(run.sessionId) !== run) return;
     run.input?.close();
-    for (const { messageId } of run.codexQueue ?? [])
+    for (const messageId of run.codexInbox?.unsent.keys() ?? [])
       emit(run, { type: 'message.delivery', messageId, status: 'not_sent' });
     if (run.toolId && !run.toolFinished) {
       emit(run, {
@@ -851,7 +850,12 @@ export function createProxyServer(options: ServerOptions) {
         compact,
         runtime,
         goalControls: run.controls,
-        hasQueuedInput: () => !!run.codexQueue?.length,
+        inbox: run.codexInbox,
+        reportTurn: (id, partial) => {
+          const { mainRequests, ...figures } = usage.turnStats(session.id, { promptIds: [id] });
+          if (figures.requests)
+            emit(run, { type: 'turn.stats', messageId: id, ...figures, partial });
+        },
         choice: session.codex,
         skills,
         thread: store.codexThread(session.id),
@@ -886,17 +890,6 @@ export function createProxyServer(options: ServerOptions) {
             });
           }),
       });
-      const { mainRequests, ...figures } = usage.turnStats(session.id, { promptIds: [messageId] });
-      if (figures.requests)
-        emit(run, { type: 'turn.stats', messageId, ...figures, partial: status !== 'completed' });
-      if (status === 'completed' && !run.controller.signal.aborted) {
-        const next = run.codexQueue?.shift();
-        if (next) {
-          emit(run, { type: 'message.delivery', messageId: next.messageId, status: 'submitted' });
-          track(codexChat(run, store.get(session.id).session, next.text, next.messageId, false));
-          return;
-        }
-      }
       if (!received && status === 'cancelled')
         emit(run, {
           type: 'message.delivery',
@@ -1846,10 +1839,11 @@ export function createProxyServer(options: ServerOptions) {
         throw new DomainError('request_conflict', '请求 ID 已被其他内容使用。');
       return;
     }
+    // 0.1.19 clients may address a specific run. Never redirect an expired send to a new turn.
     if (
       command.type === 'message.send' &&
       command.steerRunId &&
-      (!codexAccount || session.activeRun?.id !== command.steerRunId)
+      session.activeRun?.id !== command.steerRunId
     )
       throw new DomainError('run_inactive', '当前运行已结束，请重新发送。');
     if (session.activeRun) {
@@ -1862,35 +1856,28 @@ export function createProxyServer(options: ServerOptions) {
         emit(active, { type: 'message.user', messageId: command.requestId, text, scenario });
         return;
       }
-      if (codexAccount && command.type === 'message.send' && active?.codexQueue && peer && !goal) {
+      if (active?.codexInbox && peer && command.type === 'message.send' && !goal) {
         target(peer, session);
+        const inbox = active.codexInbox;
         if (active.controller.signal.aborted)
           throw new DomainError('run_finishing', '当前运行正在停止，请稍后发送。');
-        if (command.steerRunId) {
-          if (!active.controls.steer)
-            throw new DomainError(
-              'turn_unavailable',
-              '当前轮次尚未就绪，可以按 Enter 将消息排队。',
-            );
-          active.controls.steer(text, command.requestId);
-        } else {
-          if (active.codexQueue.length >= 32)
-            throw new DomainError('input_busy', '待发队列已满，请稍后发送。');
-          active.codexQueue.push({ messageId: command.requestId, text });
-        }
+        if (inbox.unsent.size + inbox.awaiting.size >= 32)
+          throw new DomainError('input_busy', '已有较多消息等待 Codex 接收，请稍后发送。');
         peer.subscriptions.add(command.sessionId);
         emit(active, {
           type: 'message.user',
           messageId: command.requestId,
           text,
           scenario,
-          ...(!command.steerRunId && { queuedFollowUp: true as const }),
+          queuedFollowUp: true,
         });
         emit(active, {
           type: 'message.delivery',
           messageId: command.requestId,
-          status: command.steerRunId ? 'submitted' : 'queued',
+          status: 'submitted',
         });
+        inbox.unsent.set(command.requestId, text);
+        inbox.flush?.();
         return;
       }
       if (!options.claude || command.type !== 'message.send' || !active?.input)
@@ -1923,7 +1910,7 @@ export function createProxyServer(options: ServerOptions) {
       plans: new Set(),
       answered: new Set(),
       controls: {},
-      codexQueue: codexAccount ? [] : undefined,
+      codexInbox: codexAccount ? { unsent: new Map(), awaiting: new Map() } : undefined,
       stats: inOrder(),
     };
     runs.set(command.sessionId, run);

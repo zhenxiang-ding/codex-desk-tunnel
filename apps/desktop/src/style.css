@@ -2536,11 +2536,6 @@ details[open] > summary > .fold-chevron {
   overflow: auto;
   white-space: pre-wrap;
 }
-.composer-toolbar .goal-present {
-  color: var(--accent);
-  border-color: currentColor;
-  font-weight: 600;
-}
 .codex-command-panel {
   background: var(--panel);
   color: inherit;

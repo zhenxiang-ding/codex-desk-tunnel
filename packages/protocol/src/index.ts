@@ -1171,6 +1171,7 @@ export const commandSchema = z.discriminatedUnion('type', [
       type: z.literal('message.send'),
       ...request,
       sessionId: id,
+      // Accepted from 0.1.19 clients. Follow-ups always use the native queue.
       steerRunId: id.optional(),
       text: z.string().trim().min(1).max(16000),
       scenario: scenarioSchema.default('chat'),

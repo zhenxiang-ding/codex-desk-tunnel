@@ -100,11 +100,7 @@ async function open(page: Page, codex = false, running = false) {
           });
       }
       if (message.type === 'message.send') {
-        sent.push(
-          message.steerRunId === session.activeRun?.id && message.steerRunId
-            ? 'steer:' + message.text
-            : message.text,
-        );
+        sent.push(message.text);
         if (codex) {
           const goal =
             message.text === '/goal clear'
@@ -151,40 +147,39 @@ async function open(page: Page, codex = false, running = false) {
 }
 
 const box = (page: Page) => page.getByRole('textbox', { name: '消息' });
-test('a running Codex chat queues Enter and button sends, and Ctrl+Enter steers the active run', async ({
+test('running chats keep the normal send arrow and Enter sends through the same entry point', async ({
   page,
 }) => {
   const sent = await open(page, true, true);
   const input = box(page);
-  await input.fill('第一条待发');
+  const arrow = page.getByRole('button', { name: '发送消息', exact: true });
+  await expect(arrow).toBeDisabled();
+  await input.fill('第一条');
+  await expect(arrow).toBeEnabled();
   await input.press('Enter');
-  await expect.poll(() => sent.slice()).toEqual(['第一条待发']);
-  await input.fill('即时补充');
-  await input.press('Control+Enter');
-  await expect.poll(() => sent.slice()).toEqual(['第一条待发', 'steer:即时补充']);
-  await input.fill('第二条待发');
-  await page.getByRole('button', { name: '排队发送' }).click();
-  await expect.poll(() => sent.slice()).toEqual(['第一条待发', 'steer:即时补充', '第二条待发']);
+  await expect(arrow).toBeDisabled();
+  await input.fill('第二条');
+  await arrow.click();
+  await expect(arrow).toBeDisabled();
+  expect(sent).toEqual(['第一条', '第二条']);
 });
 test('Codex goals can be reopened, resumed and cleared without opening or stopping a terminal', async ({
   page,
 }) => {
-  const sent = await open(page, true);
+  const sent = await open(page, true, true);
   await box(page).fill('/goal');
   await box(page).press('Enter');
   const panel = page.getByRole('dialog', { name: '会话目标' });
   await panel.getByRole('button', { name: /继续目标/ }).click();
   await expect(panel.getByRole('button', { name: '暂停目标' })).toBeVisible();
-  await expect(page.getByRole('button', { name: '目标', exact: true })).toHaveClass(/goal-present/);
+  await expect(page.getByRole('button', { name: '目标', exact: true })).toHaveCount(0);
   await panel.getByRole('button', { name: '关闭' }).click();
-  await page.getByRole('button', { name: '目标', exact: true }).click();
+  await box(page).fill('/goal');
+  await box(page).press('Enter');
   await panel.getByRole('button', { name: /清除目标/ }).click();
   await expect(panel.getByRole('status')).toHaveText('当前会话没有目标。');
   await panel.getByRole('button', { name: '关闭' }).click();
   await expect(page.getByText('当前会话没有目标。', { exact: true })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: '目标', exact: true })).not.toHaveClass(
-    /goal-present/,
-  );
   expect(sent).toEqual(['/goal', '/goal resume', '/goal', '/goal clear']);
 });
 test('Codex commands run from the composer and keep secondary interaction in the chat', async ({
