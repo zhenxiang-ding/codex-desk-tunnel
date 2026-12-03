@@ -4,6 +4,7 @@ import type { SessionStore } from './store.ts';
 import type { CodexAccount } from './codex-account.ts';
 import {
   takeRequestTiming,
+  type CodexRequestTimings,
   type RequestTiming,
   type ResponseTiming,
 } from './codex-request-timing.ts';
@@ -47,6 +48,7 @@ export type CompactScope = {
   durationMs?: number;
   timings?: RequestTiming[];
   responses?: ReadonlyMap<string, ResponseTiming>;
+  collectTimings?: ReturnType<CodexRequestTimings['collector']>;
 };
 export async function readCodexCompaction(path: string | null | undefined, scope?: CompactScope) {
   if (!path) return;
@@ -137,7 +139,8 @@ export async function readCodexCompaction(path: string | null | undefined, scope
         outputPerSecond: null,
         partial: false,
       };
-      const samples = scope?.timings?.slice() ?? [];
+      const timing = (await scope?.collectTimings?.(requests)) ?? scope;
+      const samples = timing?.timings?.slice() ?? [];
       let timed = 0,
         latency = 0,
         streamMs = 0,
@@ -148,7 +151,7 @@ export async function readCodexCompaction(path: string | null | undefined, scope
         estimates = 0;
       for (const [responseId, u] of requests) {
         const sample = takeRequestTiming(samples, u);
-        const backend = scope?.responses?.get(responseId);
+        const backend = timing?.responses?.get(responseId);
         const first = sample?.ttftMs ?? backend?.ttftMs;
         const ms = sample?.durationMs ?? backend?.durationMs;
         if (first !== undefined) {

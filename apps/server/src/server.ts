@@ -1369,6 +1369,7 @@ export function createProxyServer(options: ServerOptions) {
               })(),
             ),
           timings,
+          store.lastCodexEvent(session.id, 'codex.usage')?.payload,
         );
         bridge = await codexTerminalBridge(
           codex,

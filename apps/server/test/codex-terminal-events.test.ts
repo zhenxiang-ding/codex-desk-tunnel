@@ -29,6 +29,28 @@ test('terminal compaction reports the accepted command against its own completed
   turn('turn/completed', 'prior');
   assert.deepEqual(reports, []);
   turn('turn/started', 'compact');
+  const note = (method: string, fields: object) =>
+    send({ method, params: { threadId, turnId: 'compact', ...fields } });
+  const reading = (totalTokens: number) => {
+    const last = {
+      inputTokens: totalTokens,
+      cachedInputTokens: 0,
+      outputTokens: 0,
+      reasoningOutputTokens: 0,
+      totalTokens,
+    };
+    note('thread/tokenUsage/updated', { tokenUsage: { last, total: last } });
+  };
+  const item = { id: 'compact-item', type: 'contextCompaction' };
+  reading(124039);
+  note('item/started', { item });
+  reading(8200);
+  note('item/completed', { item });
+  assert.deepEqual(events.at(-1), {
+    type: 'native.compact',
+    trigger: 'terminal',
+    previousTokens: 124039,
+  });
   turn('turn/completed', 'compact');
   const prompt = events.find((event) => event.type === 'message.user');
   assert.equal(prompt?.text, '/compact');

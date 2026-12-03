@@ -112,7 +112,7 @@ test('structured Codex turns resume, keep tool decisions and deliver streamed te
       ),
       [
         { type: 'native.notice', text: 'compacting' },
-        { type: 'native.compact', trigger: 'auto', previousTokens: null },
+        { type: 'native.compact', trigger: 'auto', previousTokens: 11 },
       ],
     );
     assert.ok(
@@ -398,12 +398,24 @@ test('standalone compact report uses the matching request once and only measured
   assert.equal(approximate?.preSamplingMs, 747);
   assert.equal(approximate?.outputPerSecond, 10000 / 2293);
   keyed(receipt.response_id, 900);
-    keyed(receipt.response_id, null);
+  keyed(receipt.response_id, null);
   const exact = (await readCodexCompaction(path, { ...scope, responses: timings.responses }))
     ?.stats;
   assert.equal(exact?.ttftMs, 900);
   assert.equal(exact?.preSamplingMs, undefined);
   assert.equal(exact?.outputPerSecond, 10000 / 2196);
+
+  const delayed = new CodexRequestTimings();
+  delayed.begin(scope.threadId, scope.turnId);
+  const waiting = readCodexCompaction(path, { ...scope, collectTimings: delayed.collector() });
+  setTimeout(
+    () =>
+      delayed.observe(
+        `now \x1b[32mINFO\x1b[0m codex_otel.log_only: event.name="codex.sse_event" event.kind=response.completed input_token_count=90 cached_token_count=40 output_token_count=10 ttft_ms=475 event.timestamp=2026-12-03T00:00:01Z conversation.id=${scope.threadId} model=test`,
+      ),
+    40,
+  );
+  assert.equal((await waiting)?.stats?.ttftMs, 475);
 });
 test('stop interrupts an active Codex turn waiting on a tool decision', async () => {
   const controller = new AbortController();

@@ -84,6 +84,7 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
     previousWindow: number | null | undefined;
   let rolloutPath: string | undefined,
     compactStartedAt: number | undefined,
+    boundary: { before?: number } | undefined,
     sawCompact = false,
     contextAfterCompact = false;
   let title = '',
@@ -209,10 +210,12 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
         emit({
           type: 'native.compact',
           trigger: chat.compact ? 'manual' : 'auto',
-          previousTokens: null,
+          previousTokens: (boundary ? boundary.before : previousContext) ?? null,
         });
+        boundary = undefined;
       } else {
         compactStartedAt ??= performance.now();
+        boundary ??= { before: previousContext };
         emit({ type: 'native.notice', text: 'compacting' });
       }
       return;
@@ -553,8 +556,7 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
                 ? {
                     threadId: thread,
                     turnId: p.turn.id,
-                    timings: timings.snapshot(),
-                    responses: timings.responses,
+                    collectTimings: timings.collector(),
                     durationMs:
                       p.turn.durationMs ??
                       (compactStartedAt === undefined

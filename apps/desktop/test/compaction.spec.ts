@@ -57,6 +57,22 @@ async function open(
         return;
       }
       if (message.type === 'session.subscribe') {
+        const reading = (totalTokens: number) => {
+          const tokens = {
+            inputTokens: totalTokens,
+            cachedInputTokens: 0,
+            outputTokens: 0,
+            reasoningOutputTokens: 0,
+            totalTokens,
+          };
+          return {
+            type: 'codex.usage',
+            last: tokens,
+            total: tokens,
+            window: 258400,
+            contextOnly: true,
+          };
+        };
         const events = [
           event(90, {
             type: 'message.user',
@@ -67,16 +83,18 @@ async function open(
           ...(!standalone
             ? [event(80, { type: 'text.delta', messageId: randomUUID(), text: '压缩之前说的。' })]
             : []),
+          ...(standalone ? [event(61, reading(124039))] : []),
           event(60, { type: 'native.notice', text: 'compacting' }),
           event(50, { type: 'native.notice', text: 'compacting' }),
           event(40, { type: 'native.notice', text: 'compacting' }),
           ...(finished
             ? [
+                ...(standalone ? [event(32, reading(8200))] : []),
                 event(31, { type: 'native.notice', text: 'status' }),
                 event(30, {
                   type: 'native.compact',
                   trigger: standalone ? 'manual' : 'auto',
-                  previousTokens: 468496,
+                  previousTokens: standalone ? null : 468496,
                 }),
                 ...(!standalone
                   ? [
@@ -170,6 +188,9 @@ for (const data of ['measured', 'unreported', 'tokensOnly'] as const) {
       localStorage.setItem('proxy-prefs', JSON.stringify({ stats: { enabled: true } })),
     );
     await open(page, true, data);
+    await expect(page.locator('.compact-mark')).toContainText(
+      '上下文已压缩 · 压缩前 124,039 tokens · 30 秒',
+    );
     const footer = page.locator('.message.assistant .message-footer');
     await expect(footer.getByRole('button', { name: '复制消息' })).toBeVisible();
     const summary = footer.locator('.turn-stats > button');

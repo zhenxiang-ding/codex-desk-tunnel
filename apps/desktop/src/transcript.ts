@@ -73,12 +73,14 @@ export function transcript(events: SessionEvent[]): TranscriptItem[] {
   const queued = new Map<string, Text>();
   const byApproval = new Map<string, Extract<TranscriptItem, { kind: 'tool' }>>();
   let compacting: Compact | undefined;
+  let lastContext: number | undefined;
   const terminals = new Set<string>();
   function add(item: TranscriptItem) {
     items.push(item);
     byId.set(item.id, item);
   }
   for (const { runId, sequence, payload, createdAt: at } of events) {
+    if (payload.type === 'codex.usage') lastContext = payload.last.totalTokens;
     if (payload.type === 'run.status' && payload.surface === 'terminal') terminals.add(runId);
     // What the "continue" button sent is no words of the user's: the turn it starts shows a mark for it.
     if (payload.type === 'message.user') {
@@ -224,7 +226,13 @@ export function transcript(events: SessionEvent[]): TranscriptItem[] {
         continue;
       if (payload.text === 'compacting') {
         if (compacting?.runId !== runId) {
-          compacting = { kind: 'compact', id: `compact-${sequence}`, runId, at };
+          compacting = {
+            kind: 'compact',
+            id: `compact-${sequence}`,
+            runId,
+            at,
+            previousTokens: lastContext,
+          };
           add(compacting);
         }
       } else if (!['null', 'status', 'requesting', 'idle'].includes(payload.text))
@@ -237,7 +245,8 @@ export function transcript(events: SessionEvent[]): TranscriptItem[] {
         add(mark);
       }
       mark.trigger = payload.trigger;
-      mark.previousTokens = payload.previousTokens;
+      // Older servers omitted this field. Use the reading captured before the first compacting notice.
+      mark.previousTokens = payload.previousTokens ?? mark.previousTokens;
       mark.endedAt = at;
       compacting = undefined;
     }

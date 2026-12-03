@@ -19,6 +19,7 @@ export function codexTerminalEvents(
   activity: (value: TerminalActivity) => void,
   reportCompact?: (messageId: string, path: string | undefined, scope: CompactScope) => void,
   timings?: CodexRequestTimings,
+  previousReading?: EventPayload,
 ) {
   let thread = initial,
     model: string | undefined,
@@ -28,7 +29,13 @@ export function codexTerminalEvents(
   const users = new Set<string>();
   const opening = new Set<string | number>();
   const commands = new Map<string | number, { threadId: string; text: string }>();
-  let lastTotal: number | undefined;
+  const prior =
+    previousReading?.type === 'codex.usage' && previousReading.threadId === initial
+      ? previousReading
+      : undefined;
+  let lastTotal = prior?.total.totalTokens;
+  let lastContext = prior?.last.totalTokens;
+  let boundary: { before?: number } | undefined;
   let rolloutPath: string | undefined;
   let compact: { messageId: string; turnId?: string } | undefined;
   return (line: string, fromCli: boolean) => {
@@ -77,6 +84,8 @@ export function codexTerminalEvents(
       if (opened.id !== thread) {
         compact = undefined;
         lastTotal = undefined;
+        lastContext = undefined;
+        boundary = undefined;
         goal = undefined;
       }
       thread = opened.id;
@@ -109,7 +118,7 @@ export function codexTerminalEvents(
               threadId: thread,
               turnId: p.turn.id,
               durationMs: p.turn.durationMs,
-              ...(timings && { timings: timings.snapshot(), responses: timings.responses }),
+              ...(timings && { collectTimings: timings.collector() }),
             });
           compact = undefined;
         }
@@ -141,8 +150,17 @@ export function codexTerminalEvents(
           }
         } else if (item.type === 'contextCompaction') {
           if (compact && !compact.turnId) compact.turnId = p.turnId;
-          if (done) emit({ type: 'native.compact', trigger: 'terminal', previousTokens: null });
-          else emit({ type: 'native.notice', text: 'compacting' });
+          if (done) {
+            emit({
+              type: 'native.compact',
+              trigger: 'terminal',
+              previousTokens: (boundary ? boundary.before : lastContext) ?? null,
+            });
+            boundary = undefined;
+          } else {
+            boundary ??= { before: lastContext };
+            emit({ type: 'native.notice', text: 'compacting' });
+          }
         } else items.item(item, done);
         break;
       }
@@ -202,6 +220,7 @@ export function codexTerminalEvents(
             window: p.tokenUsage.modelContextWindow ?? null,
           });
           lastTotal = total.data.totalTokens;
+          lastContext = last.data.totalTokens;
         }
         break;
       }

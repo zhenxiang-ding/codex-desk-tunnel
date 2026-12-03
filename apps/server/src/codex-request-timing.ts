@@ -1,5 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
+import { stripVTControlCharacters } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { CodexTokens } from '@cc-desk-tunnel/protocol';
 import type { codexTerminal } from './codex-terminal.ts';
 
@@ -58,6 +60,7 @@ export class CodexRequestTimings {
   }
 
   observe(line: string) {
+    if (line.includes('\x1b')) line = stripVTControlCharacters(line);
     // The Responses WebSocket exposes engine timings even when /compact returns
     // only an encrypted item. Warm-up requests use the same connection.
     if (
@@ -181,6 +184,27 @@ export class CodexRequestTimings {
 
   snapshot() {
     return this.samples.slice();
+  }
+
+  // stdout announces turn completion independently of the stderr receipt.
+  // Capture the turn's buffers now, but match after the rollout identifies its requests.
+  collector() {
+    const samples = this.samples;
+    const responses = this.responses;
+    return async (requests: ReadonlyMap<string, CodexTokens>) => {
+      const deadline = performance.now() + 1200;
+      for (;;) {
+        const pending = samples.slice();
+        if (
+          [...requests].every(
+            ([id, usage]) => takeRequestTiming(pending, usage) || responses.get(id)?.ttftMs != null,
+          ) ||
+          performance.now() >= deadline
+        )
+          return { timings: samples.slice(), responses };
+        await delay(25);
+      }
+    };
   }
 }
 
