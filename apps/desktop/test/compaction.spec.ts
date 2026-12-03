@@ -9,10 +9,15 @@ const secondsAgo = (seconds: number) => new Date(Date.now() - seconds * 1000);
 
 // A run that compacts its context on its own, as the CLI reports it: "compacting" several times over, a status that
 // is over, then the boundary. Unfinished, the boundary has not come yet.
-async function open(page: import('@playwright/test').Page, finished: boolean) {
+async function open(
+  page: import('@playwright/test').Page,
+  finished: boolean,
+  standalone?: 'measured' | 'unreported',
+) {
   const now = new Date().toISOString();
   const connectionId = randomUUID();
   const runId = randomUUID();
+  const messageId = randomUUID();
   const session: Session = {
     id: randomUUID(),
     title: '自动压缩',
@@ -23,7 +28,7 @@ async function open(page: import('@playwright/test').Page, finished: boolean) {
     effort: null,
     createdAt: now,
     updatedAt: now,
-    activeRun: { id: runId, status: 'running', connectionId },
+    activeRun: standalone ? null : { id: runId, status: 'running', connectionId },
   };
   await page.routeWebSocket('ws://127.0.0.1:18894/ws', (route) => {
     const reply = (value: unknown) => route.send(JSON.stringify(value));
@@ -45,6 +50,7 @@ async function open(page: import('@playwright/test').Page, finished: boolean) {
           version: '0.0.1',
           connectionId,
           adapter: 'claude-code',
+          accountProvider: 'codex',
           projects: [],
           sessions: [session],
         });
@@ -54,22 +60,52 @@ async function open(page: import('@playwright/test').Page, finished: boolean) {
         const events = [
           event(90, {
             type: 'message.user',
-            messageId: randomUUID(),
-            text: '整理代码',
+            messageId,
+            text: standalone ? '/compact' : '整理代码',
             scenario: 'chat',
           }),
-          event(80, { type: 'text.delta', messageId: randomUUID(), text: '压缩之前说的。' }),
+          ...(!standalone
+            ? [event(80, { type: 'text.delta', messageId: randomUUID(), text: '压缩之前说的。' })]
+            : []),
           event(60, { type: 'native.notice', text: 'compacting' }),
           event(50, { type: 'native.notice', text: 'compacting' }),
           event(40, { type: 'native.notice', text: 'compacting' }),
           ...(finished
             ? [
                 event(31, { type: 'native.notice', text: 'status' }),
-                event(30, { type: 'native.compact', trigger: 'auto', previousTokens: 468496 }),
-                event(20, { type: 'text.delta', messageId: randomUUID(), text: '压缩之后说的。' }),
+                event(30, {
+                  type: 'native.compact',
+                  trigger: standalone ? 'manual' : 'auto',
+                  previousTokens: 468496,
+                }),
+                ...(!standalone
+                  ? [
+                      event(20, {
+                        type: 'text.delta',
+                        messageId: randomUUID(),
+                        text: '压缩之后说的。',
+                      }),
+                    ]
+                  : [event(29, { type: 'run.status', status: 'completed', connectionId })]),
               ]
             : []),
         ];
+        if (standalone === 'measured')
+          events.push(
+            event(28, {
+              type: 'turn.stats',
+              messageId,
+              requests: 1,
+              inputTokens: 50,
+              outputTokens: 10,
+              cacheReadTokens: 40,
+              cacheCreationTokens: 0,
+              modelMs: 1500,
+              ttftMs: 500,
+              outputPerSecond: 10,
+              partial: false,
+            }),
+          );
         reply({
           type: 'session.snapshot',
           requestId: message.requestId,
@@ -125,3 +161,24 @@ test('what is said after a compaction comes under it', async ({ page }) => {
   expect(order).toEqual(['压缩之前说的。', '上下文已自动压', '压缩之后说的。']);
   await page.screenshot({ path: resolve(screenshots, 'compaction-done.png') });
 });
+
+for (const data of ['measured', 'unreported'] as const) {
+  test(`a standalone compaction keeps copy and its ${data} usage in the same footer`, async ({
+    page,
+  }) => {
+    await page.addInitScript(() =>
+      localStorage.setItem('proxy-prefs', JSON.stringify({ stats: { enabled: true } })),
+    );
+    await open(page, true, data);
+    const footer = page.locator('.message.assistant .message-footer');
+    await expect(footer.getByRole('button', { name: '复制消息' })).toBeVisible();
+    const summary = footer.locator('.turn-stats > button');
+    await expect(summary).toContainText(
+      data === 'measured'
+        ? /100 tok.*平均首字.*平均 10 tok\/s/
+        : /Token 用量 未提供.*平均首字 未提供/,
+    );
+    await summary.click();
+    await expect(footer.getByRole('dialog', { name: '本轮用量' })).toContainText('缓存读取');
+  });
+}

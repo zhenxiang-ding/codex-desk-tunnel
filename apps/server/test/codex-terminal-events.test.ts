@@ -6,6 +6,45 @@ import { codexTerminalEvents } from '../src/codex-terminal-events.ts';
 import { transcript } from '../../desktop/src/transcript.ts';
 import { describe } from '../../desktop/src/activity.ts';
 
+test('terminal compaction reports the accepted command against its own completed turn', () => {
+  const threadId = randomUUID();
+  const events: EventPayload[] = [];
+  const reports: unknown[][] = [];
+  const accept = codexTerminalEvents(
+    '/work',
+    threadId,
+    () => {},
+    (event) => events.push(event),
+    () => {},
+    (...args) => reports.push(args),
+  );
+  const send = (frame: unknown, cli = false) => accept(JSON.stringify(frame), cli);
+  const turn = (method: string, id: string) =>
+    send({ method, params: { threadId, turn: { id, status: 'completed', durationMs: 1250 } } });
+  send({ id: 1, method: 'thread/resume', params: { threadId } }, true);
+  send({ id: 1, result: { thread: { id: threadId, path: '/work/rollout' } } });
+  turn('turn/started', 'prior');
+  send({ id: 2, method: 'thread/compact/start', params: { threadId } }, true);
+  send({ id: 2, result: {} });
+  turn('turn/completed', 'prior');
+  assert.deepEqual(reports, []);
+  turn('turn/started', 'compact');
+  turn('turn/completed', 'compact');
+  const prompt = events.find((event) => event.type === 'message.user');
+  assert.equal(prompt?.text, '/compact');
+  assert.deepEqual(reports, [
+    [
+      prompt?.messageId,
+      '/work/rollout',
+      {
+        threadId,
+        turnId: 'compact',
+        durationMs: 1250,
+      },
+    ],
+  ]);
+});
+
 test('native command turns share the desktop transcript across a goal continuation', () => {
   const events: EventPayload[] = [],
     states: string[] = [],

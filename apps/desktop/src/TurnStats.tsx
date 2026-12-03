@@ -5,15 +5,21 @@ import { statFields, summaryText } from './turnStats.ts';
 import { usePopover } from './usePopover.ts';
 
 // The button under a reply: what the turn used and how fast the model was. Opens a card with the full figures.
-export default function TurnStats({ stats }: { stats: Stats }) {
+export default function TurnStats({
+  stats,
+  compact = false,
+}: {
+  stats?: Stats;
+  compact?: boolean;
+}) {
   const { stats: prefs } = usePrefs();
   const { open, setOpen, container, card } = usePopover();
   if (!prefs.enabled) return null;
   const rows = statFields.flatMap((field) => {
-    const value = field.value(stats);
+    const value = (stats && field.value(stats)) ?? (compact ? '未提供' : null);
     return value == null ? [] : [{ field, value }];
   });
-  const summary = summaryText(stats, prefs.summary);
+  const summary = summaryText(stats, prefs.summary, compact);
 
   const total = rows.find(({ field }) => field.key === 'tokens');
   return (
@@ -39,7 +45,7 @@ export default function TurnStats({ stats }: { stats: Stats }) {
                 </div>
               ))}
           </dl>
-          {stats.partial && <p>部分模型请求的记录还没有到达，以上数字可能偏小。</p>}
+          {stats?.partial && <p>部分模型请求的记录还没有到达，以上数字可能偏小。</p>}
         </div>
       )}
     </div>

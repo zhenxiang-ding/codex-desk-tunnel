@@ -2,7 +2,12 @@ import { createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
 import type { SessionStore } from './store.ts';
 import type { CodexAccount } from './codex-account.ts';
-import { codexTokensSchema, type EventPayload } from '@cc-desk-tunnel/protocol';
+import {
+  codexTokensSchema,
+  type CodexTokens,
+  type EventPayload,
+  type TurnStats,
+} from '@cc-desk-tunnel/protocol';
 
 export const titlePrompt =
   'Give this conversation a short, searchable title in the user’s language. Summarize the specific topic or task in one line. Return only the title, without quotes or Markdown. Do not call tools.';
@@ -31,20 +36,56 @@ function tokens(raw: Record<string, unknown> | undefined) {
 
 // A completed compaction can precede its final usage notification on stdio.
 // Read the CLI's persisted measurement, never estimate from the length of its summary.
-export async function compactedCodexUsage(path: string | null | undefined) {
+export type CompactScope = { threadId: string; turnId: string; durationMs?: number };
+export async function readCodexCompaction(path: string | null | undefined, scope?: CompactScope) {
   if (!path) return;
   const stream = createReadStream(path, { encoding: 'utf8' });
   const lines = createInterface({ input: stream, crlfDelay: Infinity });
   let compacted = false;
   let reading;
+  const requests = new Map<string, CodexTokens>();
+  let firstTokenMs: number | null = null;
+  let durationMs = scope?.durationMs;
   try {
     for await (const line of lines) {
-      if (!line.includes('"compacted"') && !line.includes('"token_count"')) continue;
+      if (
+        !line.includes('"compacted"') &&
+        !line.includes('"token_count"') &&
+        !(scope && (line.includes('"token_usage_record"') || line.includes('"task_complete"')))
+      )
+        continue;
       let record;
       try {
         record = JSON.parse(line);
       } catch {
         continue;
+      }
+      if (scope) {
+        const request =
+          record.type === 'token_usage_record'
+            ? record.payload
+            : record.type === 'compacted'
+              ? record.payload?.latest_token_usage_record
+              : undefined;
+        if (
+          request?.turn_id === scope.turnId &&
+          request.thread_id === scope.threadId &&
+          typeof request.response_id === 'string'
+        ) {
+          const usage = tokens(request.usage);
+          if (usage.success) requests.set(request.response_id, usage.data);
+        }
+        const end = record.payload;
+        if (
+          record.type === 'event_msg' &&
+          end?.type === 'task_complete' &&
+          end.turn_id === scope.turnId
+        ) {
+          if (Number.isFinite(end.duration_ms) && end.duration_ms >= 0)
+            durationMs = end.duration_ms;
+          if (Number.isFinite(end.time_to_first_token_ms) && end.time_to_first_token_ms >= 0)
+            firstTokenMs = end.time_to_first_token_ms;
+        }
       }
       if (record.type === 'compacted') {
         compacted = true;
@@ -70,7 +111,34 @@ export async function compactedCodexUsage(path: string | null | undefined) {
           };
       }
     }
-    return reading;
+    let stats: TurnStats | undefined;
+    if (requests.size) {
+      const ttftMs = requests.size === 1 ? firstTokenMs : null;
+      stats = {
+        type: 'turn.stats',
+        requests: requests.size,
+        inputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreationTokens: 0,
+        outputTokens: 0,
+        modelMs: durationMs ?? 0,
+        ttftMs,
+        outputPerSecond: null,
+        partial: false,
+      };
+      for (const u of requests.values()) {
+        stats.inputTokens += Math.max(
+          0,
+          u.inputTokens - u.cachedInputTokens - (u.cacheWriteInputTokens ?? 0),
+        );
+        stats.cacheReadTokens += u.cachedInputTokens;
+        stats.cacheCreationTokens += u.cacheWriteInputTokens ?? 0;
+        stats.outputTokens += u.outputTokens;
+      }
+      if (ttftMs !== null && stats.modelMs > ttftMs && stats.outputTokens)
+        stats.outputPerSecond = (stats.outputTokens * 1000) / (stats.modelMs - ttftMs);
+    }
+    return { reading, stats };
   } catch {
     // Some threads have no local rollout or are still flushing it.
     return undefined;
@@ -78,6 +146,10 @@ export async function compactedCodexUsage(path: string | null | undefined) {
     lines.close();
     stream.destroy();
   }
+}
+
+export async function compactedCodexUsage(path: string | null | undefined) {
+  return (await readCodexCompaction(path))?.reading;
 }
 
 export async function restoreCodexSessionInfo(

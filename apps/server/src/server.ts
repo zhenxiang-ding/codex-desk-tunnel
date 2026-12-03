@@ -5,7 +5,7 @@ import { randomUUID, createHash, timingSafeEqual } from 'node:crypto';
 import { CodexAccount } from './codex-account.ts';
 import { runCodexChat, type CodexInbox } from './codex-chat.ts';
 import { parseGoalAction, type GoalAction } from '@cc-desk-tunnel/protocol';
-import { codexTitle, restoreCodexSessionInfo } from './codex-session-info.ts';
+import { codexTitle, readCodexCompaction, restoreCodexSessionInfo } from './codex-session-info.ts';
 import { skillMention } from '@cc-desk-tunnel/protocol';
 import { codexTerminal } from './codex-terminal.ts';
 import {
@@ -62,6 +62,7 @@ import type {
   ServerMessage,
   Session,
   TerminalControl,
+  TurnStats,
   TunnelCredentials,
 } from '@cc-desk-tunnel/protocol';
 import {
@@ -814,6 +815,25 @@ export function createProxyServer(options: ServerOptions) {
     for (const decide of run.approvals.values()) decide(false);
     run.approvals.clear();
   }
+  function reportCodexTurn(
+    run: Pick<Run, 'sessionId' | 'id' | 'open'>,
+    messageId: string,
+    partial: boolean,
+    compactStats?: TurnStats,
+  ) {
+    const { mainRequests, ...live } = usage.turnStats(run.sessionId, { promptIds: [messageId] });
+    // The final context-size snapshot is not billable usage. A standalone /compact
+    // can instead keep its request receipts and timing in the CLI's rollout.
+    if (compactStats && compactStats.requests >= live.requests) {
+      emit(run, {
+        ...compactStats,
+        ttftMs: compactStats.ttftMs ?? live.ttftMs,
+        outputPerSecond: compactStats.outputPerSecond ?? live.outputPerSecond,
+        messageId,
+        partial,
+      });
+    } else if (live.requests) emit(run, { type: 'turn.stats', messageId, ...live, partial });
+  }
   async function codexChat(
     run: Run,
     session: Session,
@@ -851,11 +871,7 @@ export function createProxyServer(options: ServerOptions) {
         runtime,
         goalControls: run.controls,
         inbox: run.codexInbox,
-        reportTurn: (id, partial) => {
-          const { mainRequests, ...figures } = usage.turnStats(session.id, { promptIds: [id] });
-          if (figures.requests)
-            emit(run, { type: 'turn.stats', messageId: id, ...figures, partial });
-        },
+        reportTurn: (id, partial, stats) => reportCodexTurn(run, id, partial, stats),
         choice: session.codex,
         skills,
         thread: store.codexThread(session.id),
@@ -1343,6 +1359,13 @@ export function createProxyServer(options: ServerOptions) {
               connectionId: peer.id,
             });
           },
+          (messageId, path, scope) =>
+            track(
+              (async () => {
+                const result = await readCodexCompaction(path, scope);
+                reportCodexTurn(current, messageId, false, result?.stats);
+              })(),
+            ),
         );
         bridge = await codexTerminalBridge(codex, (line, fromCli) => {
           current.commandView?.observe(line, fromCli);

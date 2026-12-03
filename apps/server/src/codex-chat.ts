@@ -1,6 +1,6 @@
 import { CodexItems, type CodexItem } from './codex-items.ts';
 import { configuredPermissions, memoryPreference } from './codex-account.ts';
-import { codexTitle, compactedCodexUsage, titlePrompt } from './codex-session-info.ts';
+import { codexTitle, readCodexCompaction, titlePrompt } from './codex-session-info.ts';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import {
@@ -14,6 +14,7 @@ import {
   type CodexConfig,
   type CodexChoice,
   type CodexTokens,
+  type TurnStats,
   type EventPayload,
 } from '@cc-desk-tunnel/protocol';
 import type { codexTerminal } from './codex-terminal.ts';
@@ -46,7 +47,7 @@ interface Chat {
     goal?: (action: GoalAction, messageId: string) => void;
   };
   inbox?: CodexInbox;
-  reportTurn?: (messageId: string, partial: boolean) => void;
+  reportTurn?: (messageId: string, partial: boolean, compactStats?: TurnStats) => void;
 }
 const print = (value: unknown) =>
   (typeof value === 'string' ? value : (JSON.stringify(value) ?? '')).slice(0, 24000);
@@ -85,6 +86,7 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
     previousContext: number | undefined,
     previousWindow: number | null | undefined;
   let rolloutPath: string | undefined,
+    compactStartedAt: number | undefined,
     sawCompact = false,
     contextAfterCompact = false;
   let title = '',
@@ -212,7 +214,10 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
           trigger: chat.compact ? 'manual' : 'auto',
           previousTokens: null,
         });
-      } else emit({ type: 'native.notice', text: 'compacting' });
+      } else {
+        compactStartedAt ??= performance.now();
+        emit({ type: 'native.notice', text: 'compacting' });
+      }
       return;
     }
     if (['agentMessage', 'plan', 'reasoning', 'userMessage'].includes(i.type)) {
@@ -528,23 +533,44 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
           }
           break;
         }
-        case 'turn/completed':
+        case 'turn/completed': {
           if (turn && p.turn.id !== turn) break;
           turn = undefined;
-          chat.reportTurn?.(promptId, p.turn.status !== 'completed');
+          if (p.turn.status !== 'completed') chat.reportTurn?.(promptId, true);
           if (signal.aborted || p.turn.status === 'interrupted') return 'cancelled';
           if (p.turn.status !== 'completed')
             throw new Error(
               print(p.turn.error?.message || 'Codex 未能完成本轮对话。').slice(0, 600),
             );
-          if (sawCompact && !contextAfterCompact) {
-            const reading = await compactedCodexUsage(rolloutPath);
+          let compactStats: TurnStats | undefined;
+          const standalone = chat.compact && promptId === chat.messageId;
+          if (sawCompact && (standalone || !contextAfterCompact)) {
+            const result = await readCodexCompaction(
+              rolloutPath,
+              standalone
+                ? {
+                    threadId: thread,
+                    turnId: p.turn.id,
+                    durationMs:
+                      p.turn.durationMs ??
+                      (compactStartedAt === undefined
+                        ? undefined
+                        : Math.round(performance.now() - compactStartedAt)),
+                  }
+                : undefined,
+            );
+            compactStats = result?.stats;
+            const reading = result?.reading;
             if (
+              !contextAfterCompact &&
               reading &&
               (previousTotal === undefined || reading.total.totalTokens === previousTotal)
             )
               emit({ type: 'codex.usage', threadId: thread, model, contextOnly: true, ...reading });
           }
+          chat.reportTurn?.(promptId, false, compactStats);
+          sawCompact = false;
+          compactStartedAt = undefined;
           completed = true;
           if (hasInput() || (!chat.compact && (goalActive || goalRequests.size))) {
             betweenGoalTurns = true;
@@ -564,6 +590,7 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
             break;
           }
           return 'completed';
+        }
       }
     }
     if (signal.aborted) return 'cancelled';

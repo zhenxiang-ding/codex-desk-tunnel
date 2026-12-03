@@ -598,22 +598,30 @@ function Message({
 }
 
 // A compaction of the context, in its place among the steps: under way with its timer, then what it compacted.
+function compactText(item: Compact, running: boolean, now: number) {
+  const timed = running || (item.endedAt && item.endedAt !== item.at);
+  const label = running
+    ? '正在压缩上下文'
+    : !item.endedAt
+      ? '上下文压缩未完成'
+      : item.trigger === 'auto'
+        ? '上下文已自动压缩'
+        : '上下文已压缩';
+  return [
+    label,
+    item.previousTokens != null && `压缩前 ${item.previousTokens.toLocaleString()} tokens`,
+    timed && duration(item.at, item.endedAt ?? now),
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
 function CompactMark({ item, active, now }: { item: Compact; active: boolean; now: number }) {
   const running = active && !item.endedAt;
-  const timed = running || (item.endedAt && item.endedAt !== item.at);
   return (
     <div className={`compact-mark${running ? ' running' : ''}`} role="status">
       <span>
         {running ? <LoaderCircle className="spinning" /> : <FoldVertical />}
-        {running
-          ? '正在压缩上下文'
-          : !item.endedAt
-            ? '上下文压缩未完成'
-            : item.trigger === 'auto'
-              ? '上下文已自动压缩'
-              : '上下文已压缩'}
-        {item.previousTokens != null && ` · 压缩前 ${item.previousTokens.toLocaleString()} tokens`}
-        {timed && ` · ${duration(item.at, item.endedAt ?? now)}`}
+        {compactText(item, running, now)}
       </span>
     </div>
   );
@@ -703,6 +711,9 @@ function TurnView({
   const notes = turn.steps.filter((step) => step.kind === 'assistant').length;
   // A turn of nothing but a compaction, as /compact makes, has nothing to fold away.
   const folds = turn.steps.some((step) => step.kind === 'work' || step.kind === 'assistant');
+  const compact = turn.steps.findLast(
+    (step): step is Compact => step.kind === 'compact' && !!step.endedAt,
+  );
   // A turn that is over keeps its plans in view, folded to their heading, outside the steps folded away.
   const plans = turn.steps.filter((step): step is Tool => isPlan(step));
   const steps = (withPlans = true) =>
@@ -771,14 +782,15 @@ function TurnView({
           native={native}
           closing
           latest={latest}
-          footer={turn.stats && <TurnStats stats={turn.stats} />}
+          footer={(turn.stats || compact) && <TurnStats stats={turn.stats} compact={!!compact} />}
         />
       ) : (
-        turn.stats &&
-        turn.endedAt && (
+        turn.endedAt &&
+        (turn.stats || compact) && (
           <div className={`message assistant${latest ? ' latest' : ''}`}>
             <div className="message-footer">
-              <TurnStats stats={turn.stats} />
+              {compact && <CopyButton text={compactText(compact, false, live.now)} />}
+              <TurnStats stats={turn.stats} compact={!!compact} />
             </div>
           </div>
         )

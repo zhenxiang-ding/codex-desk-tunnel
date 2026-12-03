@@ -7,7 +7,7 @@ import {
   type TerminalActivity,
 } from '@cc-desk-tunnel/protocol';
 import { CodexItems } from './codex-items.ts';
-import { codexTitle } from './codex-session-info.ts';
+import { codexTitle, type CompactScope } from './codex-session-info.ts';
 
 // Observe the CLI's own RPC connection. Responses that hydrate old turns on resume are never replayed.
 export function codexTerminalEvents(
@@ -16,6 +16,7 @@ export function codexTerminalEvents(
   bind: (id: string) => void,
   emit: (event: EventPayload) => void,
   activity: (value: TerminalActivity) => void,
+  reportCompact?: (messageId: string, path: string | undefined, scope: CompactScope) => void,
 ) {
   let thread = initial,
     model: string | undefined,
@@ -26,6 +27,8 @@ export function codexTerminalEvents(
   const opening = new Set<string | number>();
   const commands = new Map<string | number, { threadId: string; text: string }>();
   let lastTotal: number | undefined;
+  let rolloutPath: string | undefined;
+  let compact: { messageId: string; turnId?: string } | undefined;
   return (line: string, fromCli: boolean) => {
     const frame = JSON.parse(line);
     const p = frame.params;
@@ -46,13 +49,16 @@ export function codexTerminalEvents(
     if (!frame.method && commands.has(frame.id)) {
       const command = commands.get(frame.id)!;
       commands.delete(frame.id);
-      if (!frame.error && command.threadId === thread)
+      if (!frame.error && command.threadId === thread) {
+        const messageId = randomUUID();
+        if (command.text === '/compact') compact = { messageId };
         emit({
           type: 'message.user',
-          messageId: randomUUID(),
+          messageId,
           scenario: 'chat',
           text: command.text,
         });
+      }
       return;
     }
     if (!frame.method && opening.delete(frame.id)) {
@@ -67,10 +73,12 @@ export function codexTerminalEvents(
         return;
       }
       if (opened.id !== thread) {
+        compact = undefined;
         lastTotal = undefined;
         goal = undefined;
       }
       thread = opened.id;
+      rolloutPath = opened.path;
       model = frame.result.model;
       return;
     }
@@ -88,9 +96,19 @@ export function codexTerminalEvents(
       case 'turn/started':
         items = new CodexItems(emit);
         users.clear();
+        if (compact && !compact.turnId) compact.turnId = p.turn.id;
         activity('working');
         break;
       case 'turn/completed':
+        if (compact?.turnId && compact.turnId === p.turn?.id) {
+          if (p.turn.status === 'completed')
+            reportCompact?.(compact.messageId, rolloutPath, {
+              threadId: thread,
+              turnId: p.turn.id,
+              durationMs: p.turn.durationMs,
+            });
+          compact = undefined;
+        }
         if (p.turn?.error?.message) emit({ type: 'native.notice', text: p.turn.error.message });
         activity('idle');
         break;
@@ -118,6 +136,7 @@ export function codexTerminalEvents(
             emit({ type: 'message.user', messageId: randomUUID(), scenario: 'chat', text });
           }
         } else if (item.type === 'contextCompaction') {
+          if (compact && !compact.turnId) compact.turnId = p.turnId;
           if (done) emit({ type: 'native.compact', trigger: 'terminal', previousTokens: null });
           else emit({ type: 'native.notice', text: 'compacting' });
         } else items.item(item, done);
@@ -167,7 +186,11 @@ export function codexTerminalEvents(
             threadId: thread,
             total: total.data,
             last: last.data,
-            ...(lastTotal === total.data.totalTokens ? { contextOnly: true } : {}),
+            ...(lastTotal === total.data.totalTokens
+              ? { contextOnly: true }
+              : {
+                  promptId: compact && compact.turnId === p.turnId ? compact.messageId : undefined,
+                }),
             window: p.tokenUsage.modelContextWindow ?? null,
           });
           lastTotal = total.data.totalTokens;

@@ -7,7 +7,11 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import type { EventPayload } from '@cc-desk-tunnel/protocol';
 import { runCodexChat } from '../src/codex-chat.ts';
-import { compactedCodexUsage, restoreCodexSessionInfo } from '../src/codex-session-info.ts';
+import {
+  compactedCodexUsage,
+  readCodexCompaction,
+  restoreCodexSessionInfo,
+} from '../src/codex-session-info.ts';
 import { UsageLog } from '../src/usage.ts';
 
 const script = `
@@ -243,6 +247,64 @@ test('restore the real post-compaction count without billing a model request or 
   assert.equal(store.get(session.id).session.title, '我的标题');
   writeFileSync(file, [count(108203), '{"type":"compacted"}'].join('\n'));
   assert.equal(await compactedCodexUsage(file), undefined);
+});
+
+test('standalone compact report uses the matching request once and only measured first-token latency', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'cxdt-compact-stats-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const path = join(directory, 'rollout.jsonl');
+  const scope = { threadId: randomUUID(), turnId: randomUUID(), durationMs: 1500 };
+  const receipt = {
+    thread_id: scope.threadId,
+    turn_id: scope.turnId,
+    response_id: 'r',
+    usage: {
+      input_tokens: 90,
+      cached_input_tokens: 40,
+      output_tokens: 10,
+      reasoning_output_tokens: 0,
+      total_tokens: 100,
+    },
+  };
+  const records = [
+    {
+      type: 'token_usage_record',
+      payload: { ...receipt, response_id: 'other', turn_id: 'previous' },
+    },
+    { type: 'token_usage_record', payload: receipt },
+    { type: 'compacted', payload: { latest_token_usage_record: receipt } },
+  ];
+  writeFileSync(path, records.map((r) => JSON.stringify(r)).join('\n'));
+  const result = await readCodexCompaction(path, scope);
+  assert.deepEqual(result?.stats, {
+    type: 'turn.stats',
+    requests: 1,
+    inputTokens: 50,
+    cacheReadTokens: 40,
+    cacheCreationTokens: 0,
+    outputTokens: 10,
+    modelMs: 1500,
+    ttftMs: null,
+    outputPerSecond: null,
+    partial: false,
+  });
+  writeFileSync(
+    path,
+    '\n' +
+      JSON.stringify({
+        type: 'event_msg',
+        payload: {
+          type: 'task_complete',
+          turn_id: scope.turnId,
+          duration_ms: 1500,
+          time_to_first_token_ms: 500,
+        },
+      }),
+    { flag: 'a' },
+  );
+  const measured = await readCodexCompaction(path, scope);
+  assert.equal(measured?.stats?.ttftMs, 500);
+  assert.equal(measured?.stats?.outputPerSecond, 10);
 });
 test('stop interrupts an active Codex turn waiting on a tool decision', async () => {
   const controller = new AbortController();

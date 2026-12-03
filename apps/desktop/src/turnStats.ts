@@ -74,10 +74,18 @@ export const inSummary = (field: StatField, chosen: Record<string, boolean>) =>
   chosen[field.key] ?? field.summary;
 
 // The summary line: the fields switched on that have a value, short wording where a field has one.
-export const summaryText = (stats: TurnStats, chosen: Record<string, boolean>) =>
+export const summaryText = (
+  stats: TurnStats | undefined,
+  chosen: Record<string, boolean>,
+  showMissing = false,
+) =>
   statFields
-    .filter((field) => inSummary(field, chosen) && field.value(stats) != null)
-    .map((field) => field.short?.(stats) ?? `${field.label} ${field.value(stats)}`)
+    .filter((field) => inSummary(field, chosen))
+    .flatMap((field) => {
+      const value = stats && field.value(stats);
+      if (value == null || !stats) return showMissing ? [`${field.label} 未提供`] : [];
+      return [field.short?.(stats) ?? `${field.label} ${value}`];
+    })
     .join(' · ');
 
 // A made-up turn for the settings to preview the line with.
