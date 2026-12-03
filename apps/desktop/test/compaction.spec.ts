@@ -107,6 +107,8 @@ test('a compaction under way is one line with its timer, not a notice per status
   await expect(mark).toHaveCount(1);
   await expect(mark).toHaveClass(/running/);
   await expect(mark).toContainText(/正在压缩上下文 · 1 分 \d+ 秒/);
+  const firstTick = await mark.innerText();
+  await expect(mark).not.toHaveText(firstTick);
   await expect(page.locator('.run-notice')).toHaveCount(0);
   await page.screenshot({ path: resolve(screenshots, 'compaction-running.png') });
 });

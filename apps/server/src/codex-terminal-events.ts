@@ -117,9 +117,10 @@ export function codexTerminalEvents(
             users.add(item.id);
             emit({ type: 'message.user', messageId: randomUUID(), scenario: 'chat', text });
           }
-        } else if (item.type === 'contextCompaction' && done)
-          emit({ type: 'native.compact', trigger: 'terminal', previousTokens: null });
-        else items.item(item, done);
+        } else if (item.type === 'contextCompaction') {
+          if (done) emit({ type: 'native.compact', trigger: 'terminal', previousTokens: null });
+          else emit({ type: 'native.notice', text: 'compacting' });
+        } else items.item(item, done);
         break;
       }
       case 'item/agentMessage/delta':

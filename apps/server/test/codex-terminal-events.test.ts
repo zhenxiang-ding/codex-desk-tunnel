@@ -49,6 +49,13 @@ test('native command turns share the desktop transcript across a goal continuati
   });
   note('turn/completed', { turn: { status: 'completed' } });
   note('turn/started', { turn: { id: 'turn2' } });
+  const compact = { id: 'compact', type: 'contextCompaction' };
+  note('item/started', { item: compact });
+  note('item/completed', { item: compact });
+  assert.deepEqual(events.slice(-2), [
+    { type: 'native.notice', text: 'compacting' },
+    { type: 'native.compact', trigger: 'terminal', previousTokens: null },
+  ]);
   note('item/agentMessage/delta', { itemId: 'answer', delta: '构建' });
   note('item/completed', { item: { id: 'answer', type: 'agentMessage', text: '构建通过' } });
   note('turn/completed', { turn: { status: 'completed' } });

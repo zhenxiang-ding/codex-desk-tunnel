@@ -24,6 +24,7 @@ createInterface({input:process.stdin}).on('line',line=>{
    note('item/agentMessage/delta',{itemId:'answer',delta:'你好'});
    note('item/completed',{item:{type:'agentMessage',id:'answer',text:'你好'}});
    note('thread/tokenUsage/updated',{tokenUsage:{modelContextWindow:10000,last:{inputTokens:8,cachedInputTokens:2,outputTokens:3,reasoningOutputTokens:1,totalTokens:11},total:{inputTokens:8,cachedInputTokens:2,outputTokens:3,reasoningOutputTokens:1,totalTokens:11}}});
+   note('item/started',{item:{id:'compact',type:'contextCompaction'}});
    note('item/completed',{item:{id:'compact',type:'contextCompaction'}});
    const corrected={modelContextWindow:10000,last:{inputTokens:3,cachedInputTokens:0,outputTokens:0,reasoningOutputTokens:0,totalTokens:3},total:{inputTokens:8,cachedInputTokens:2,outputTokens:3,reasoningOutputTokens:1,totalTokens:11}};
    note('thread/tokenUsage/updated',{tokenUsage:corrected});
@@ -99,6 +100,16 @@ test('structured Codex turns resume, keep tool decisions and deliver streamed te
     );
     assert.equal(await chat.done, 'completed');
     thread = chat.bound();
+    assert.deepEqual(
+      chat.events.filter(
+        (e) =>
+          e.type === 'native.compact' || (e.type === 'native.notice' && e.text === 'compacting'),
+      ),
+      [
+        { type: 'native.notice', text: 'compacting' },
+        { type: 'native.compact', trigger: 'auto', previousTokens: null },
+      ],
+    );
     assert.ok(
       chat.events.some((e) => e.type === 'tool.requested' && e.input.includes('ssh device')),
     );

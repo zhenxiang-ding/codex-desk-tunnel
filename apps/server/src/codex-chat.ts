@@ -212,7 +212,7 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
           trigger: chat.compact ? 'manual' : 'auto',
           previousTokens: null,
         });
-      }
+      } else emit({ type: 'native.notice', text: 'compacting' });
       return;
     }
     if (['agentMessage', 'plan', 'reasoning', 'userMessage'].includes(i.type)) {
