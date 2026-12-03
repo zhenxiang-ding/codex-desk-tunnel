@@ -40,6 +40,17 @@ export default function TurnStats({ stats }: { stats?: Stats }) {
               ))}
           </dl>
           {!stats && <p>Codex 未返回本轮请求的用量。</p>}
+          {stats && stats.ttftMs == null && (
+            <p>
+              {stats.preSamplingMs != null
+                ? '首字为估算值，取引擎总耗时减去采样和流式输出的耗时。'
+                : '本轮记录缺少首个输出 token 的时间戳。'}
+            </p>
+          )}
+          {stats &&
+            stats.outputPerSecond == null &&
+            stats.modelMs > 0 &&
+            stats.outputTokens > 0 && <p>含等待的平均速度按输出 token 数除以记录的总用时计算。</p>}
           {stats?.partial && <p>部分模型请求的记录还没有到达，以上数字可能偏小。</p>}
         </div>
       )}

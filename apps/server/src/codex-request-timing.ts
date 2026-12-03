@@ -11,6 +11,20 @@ export interface RequestTiming {
   durationMs?: number;
 }
 
+// A backend timing frame can arrive without a matching stderr token-count
+// notification. The rollout still contains its authoritative response ID.
+export interface ResponseTiming {
+  ttftMs?: number;
+  durationMs?: number;
+  samplingMs?: number;
+  preSamplingMs?: number;
+}
+function milliseconds(value: unknown) {
+  if (typeof value !== 'number' && !(typeof value === 'string' && value.trim())) return;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? n : undefined;
+}
+
 // The completion log and the app-server usage event describe the same request on
 // separate pipes. Match their counters, keeping equal-sized requests in order.
 export function takeRequestTiming(samples: RequestTiming[], usage: CodexTokens) {
@@ -31,6 +45,7 @@ export class CodexRequestTimings {
   private first?: number;
   private samples: RequestTiming[] = [];
   private pending: RequestTiming[] = [];
+  responses = new Map<string, ResponseTiming>();
 
   begin(thread: string, turn: string) {
     this.thread = thread;
@@ -39,6 +54,7 @@ export class CodexRequestTimings {
     this.start = this.first = undefined;
     this.samples = [];
     this.pending = [];
+    this.responses = new Map();
   }
 
   observe(line: string) {
@@ -48,30 +64,44 @@ export class CodexRequestTimings {
       /^\S+\s+TRACE\s+codex_api::responses_websocket_timing: responses websocket timing /.test(line)
     ) {
       const [context, payload] = line.split(' payload=', 2);
-      if (
-        !this.thread ||
-        !context.includes(` thread_id="${this.thread}" `) ||
-        !context.includes(` turn_id="${this.turn}" `) ||
-        !context.includes(' warmup=false ') ||
-        !payload
-      )
-        return;
+      if (!this.thread || !context.includes(' warmup=false ') || !payload) return;
       try {
         const event = JSON.parse(JSON.parse(payload));
         if (event.type !== 'responsesapi.websocket_timing') return;
-        const ms = (key: string) => {
-          const v = event.timing_metrics?.[key];
-          return typeof v === 'number' || (typeof v === 'string' && v.trim()) ? Number(v) : NaN;
-        };
-        const ttftMs = ms('engine_service_ttft_total_ms'),
-          durationMs = ms('engine_service_total_ms');
-        if (
-          Number.isFinite(ttftMs) &&
-          ttftMs >= 0 &&
-          Number.isFinite(durationMs) &&
-          durationMs >= ttftMs
-        )
+        const metrics = event.timing_metrics;
+        if (!metrics) return;
+        const scoped =
+          context.includes(` thread_id="${this.thread}" `) &&
+          context.includes(` turn_id="${this.turn}" `);
+        const ttftMs = milliseconds(metrics.engine_service_ttft_total_ms);
+        const durationMs = milliseconds(metrics.engine_service_total_ms);
+        if (scoped && ttftMs !== undefined && durationMs !== undefined && durationMs >= ttftMs)
           this.engine = { ttftMs, durationMs };
+        if (typeof metrics.response_id === 'string' && metrics.response_id.length > 0) {
+          const timing: ResponseTiming = { ttftMs, durationMs };
+          if (metrics.timing_scope === 'logical_turn' && metrics.num_engine_calls === 1) {
+            const first = milliseconds(metrics.first_sampled_message_ttft_ms);
+            const elapsed = milliseconds(metrics.total_turn_time_s);
+            if (timing.ttftMs === undefined && first !== undefined) {
+              timing.ttftMs = first;
+              timing.durationMs = elapsed === undefined ? undefined : elapsed * 1000;
+            }
+            const engine = milliseconds(metrics.critical_path?.engine_iapi_total_ms);
+            const sampling = milliseconds(metrics.critical_path?.sampling_and_stream_total_ms);
+            if (
+              engine !== undefined &&
+              sampling !== undefined &&
+              sampling > 0 &&
+              engine >= sampling
+            ) {
+              timing.samplingMs = sampling;
+              timing.preSamplingMs = engine - sampling;
+            }
+          }
+          if (this.responses.size >= 256)
+            this.responses.delete(this.responses.keys().next().value!);
+          this.responses.set(metrics.response_id, timing);
+        }
       } catch {
         /* Older CLI versions can omit the timing payload. */
       }

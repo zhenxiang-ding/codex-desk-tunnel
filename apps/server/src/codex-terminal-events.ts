@@ -109,7 +109,7 @@ export function codexTerminalEvents(
               threadId: thread,
               turnId: p.turn.id,
               durationMs: p.turn.durationMs,
-              ...(timings && { timings: timings.snapshot() }),
+              ...(timings && { timings: timings.snapshot(), responses: timings.responses }),
             });
           compact = undefined;
         }

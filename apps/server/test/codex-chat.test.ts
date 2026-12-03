@@ -367,6 +367,42 @@ test('standalone compact report uses the matching request once and only measured
     'event.kind=response.completed input_token_count=90 cached_token_count=40 output_token_count=20',
   );
   assert.deepEqual(timings.snapshot(), []);
+  // Encrypted compaction can persist only a rollout receipt; its timing frame
+  // names the response directly and can precede or follow the usage log.
+  const keyed = (response_id: string, first: number | null) => {
+    const payload = JSON.stringify(
+      JSON.stringify({
+        type: 'responsesapi.websocket_timing',
+        timing_metrics: {
+          response_id,
+          timing_scope: 'logical_turn',
+          num_engine_calls: 1,
+          first_sampled_message_ttft_ms: first,
+          total_turn_time_s: 3.096,
+          critical_path: { engine_iapi_total_ms: 3040, sampling_and_stream_total_ms: 2293 },
+        },
+      }),
+    );
+    timings.observe(context + ' warmup=false connection_reused=true payload=' + payload);
+  };
+  writeFileSync(path, JSON.stringify({ type: 'token_usage_record', payload: receipt }));
+  keyed('unrelated', 400);
+  assert.equal(
+    (await readCodexCompaction(path, { ...scope, responses: timings.responses }))?.stats?.ttftMs,
+    null,
+  );
+  keyed(receipt.response_id, null);
+  const approximate = (await readCodexCompaction(path, { ...scope, responses: timings.responses }))
+    ?.stats;
+  assert.equal(approximate?.ttftMs, null);
+  assert.equal(approximate?.preSamplingMs, 747);
+  assert.equal(approximate?.outputPerSecond, 10000 / 2293);
+  keyed(receipt.response_id, 900);
+  const exact = (await readCodexCompaction(path, { ...scope, responses: timings.responses }))
+    ?.stats;
+  assert.equal(exact?.ttftMs, 900);
+  assert.equal(exact?.preSamplingMs, undefined);
+  assert.equal(exact?.outputPerSecond, 10000 / 2196);
 });
 test('stop interrupts an active Codex turn waiting on a tool decision', async () => {
   const controller = new AbortController();

@@ -608,6 +608,8 @@ export const eventPayloadSchema = z.discriminatedUnion('type', [
     modelMs: z.number().nonnegative(),
     // Averages over the requests that report a first-token time; null when none does.
     ttftMs: z.number().nonnegative().nullable(),
+    // Single-call engine time before sampling, when no first-token timestamp was recorded.
+    preSamplingMs: z.number().nonnegative().optional(),
     outputPerSecond: z.number().nonnegative().nullable(),
     // Fewer requests were reported than the question made, or a background task is still running and may add more.
     partial: z.boolean(),

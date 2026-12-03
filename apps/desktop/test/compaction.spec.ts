@@ -12,7 +12,7 @@ const secondsAgo = (seconds: number) => new Date(Date.now() - seconds * 1000);
 async function open(
   page: import('@playwright/test').Page,
   finished: boolean,
-  standalone?: 'measured' | 'unreported',
+  standalone?: 'measured' | 'unreported' | 'tokensOnly',
 ) {
   const now = new Date().toISOString();
   const connectionId = randomUUID();
@@ -90,19 +90,19 @@ async function open(
               ]
             : []),
         ];
-        if (standalone === 'measured')
+        if (standalone === 'measured' || standalone === 'tokensOnly')
           events.push(
             event(28, {
               type: 'turn.stats',
               messageId,
               requests: 1,
               inputTokens: 50,
-              outputTokens: 10,
+              outputTokens: standalone === 'tokensOnly' ? 317 : 10,
               cacheReadTokens: 40,
               cacheCreationTokens: 0,
-              modelMs: 1500,
-              ttftMs: 500,
-              outputPerSecond: 10,
+              modelMs: standalone === 'tokensOnly' ? 8026 : 1500,
+              ttftMs: standalone === 'tokensOnly' ? null : 500,
+              outputPerSecond: standalone === 'tokensOnly' ? null : 10,
               partial: false,
             }),
           );
@@ -162,7 +162,7 @@ test('what is said after a compaction comes under it', async ({ page }) => {
   await page.screenshot({ path: resolve(screenshots, 'compaction-done.png') });
 });
 
-for (const data of ['measured', 'unreported'] as const) {
+for (const data of ['measured', 'unreported', 'tokensOnly'] as const) {
   test(`a standalone compaction keeps copy and its ${data} usage in the same footer`, async ({
     page,
   }) => {
@@ -174,11 +174,15 @@ for (const data of ['measured', 'unreported'] as const) {
     await expect(footer.getByRole('button', { name: '复制消息' })).toBeVisible();
     const summary = footer.locator('.turn-stats > button');
     await expect(summary).toContainText(
-      data === 'measured' ? /100 tok.*平均首字.*平均 10 tok\/s/ : /^用量明细$/,
+      data === 'measured'
+        ? /100 tok.*平均首字.*平均 10 tok\/s/
+        : data === 'tokensOnly'
+          ? /407 tok.*平均首字 未记录.*平均速度 39.5 tok\/s（含等待）/
+          : /^用量明细$/,
     );
     await summary.click();
     await expect(footer.getByRole('dialog', { name: '本轮用量' })).toContainText(
-      data === 'measured' ? '缓存读取' : 'Codex 未返回本轮请求的用量',
+      data === 'unreported' ? 'Codex 未返回本轮请求的用量' : '缓存读取',
     );
   });
 }

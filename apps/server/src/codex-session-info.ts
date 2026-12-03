@@ -2,7 +2,11 @@ import { createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
 import type { SessionStore } from './store.ts';
 import type { CodexAccount } from './codex-account.ts';
-import { takeRequestTiming, type RequestTiming } from './codex-request-timing.ts';
+import {
+  takeRequestTiming,
+  type RequestTiming,
+  type ResponseTiming,
+} from './codex-request-timing.ts';
 import {
   codexTokensSchema,
   type CodexTokens,
@@ -42,6 +46,7 @@ export type CompactScope = {
   turnId: string;
   durationMs?: number;
   timings?: RequestTiming[];
+  responses?: ReadonlyMap<string, ResponseTiming>;
 };
 export async function readCodexCompaction(path: string | null | undefined, scope?: CompactScope) {
   if (!path) return;
@@ -139,20 +144,32 @@ export async function readCodexCompaction(path: string | null | undefined, scope
         streamedTokens = 0,
         measuredMs = 0,
         durations = 0;
-      for (const u of requests.values()) {
+      let preSamplingMs = 0,
+        estimates = 0;
+      for (const [responseId, u] of requests) {
         const sample = takeRequestTiming(samples, u);
-        if (sample) {
-          latency += sample.ttftMs;
+        const backend = scope?.responses?.get(responseId);
+        const first = sample?.ttftMs ?? backend?.ttftMs;
+        const ms = sample?.durationMs ?? backend?.durationMs;
+        if (first !== undefined) {
+          latency += first;
           timed++;
-          const ms = sample.durationMs ?? (requests.size === 1 ? durationMs : undefined);
-          if (ms !== undefined) {
-            measuredMs += ms;
-            durations++;
-            if (ms > sample.ttftMs) {
-              streamMs += ms - sample.ttftMs;
-              streamedTokens += u.outputTokens;
-            }
-          }
+        } else if (backend?.preSamplingMs !== undefined) {
+          preSamplingMs += backend.preSamplingMs;
+          estimates++;
+        }
+        if (ms !== undefined) {
+          measuredMs += ms;
+          durations++;
+        }
+        const elapsed = ms ?? (requests.size === 1 ? durationMs : undefined);
+        const stream =
+          first !== undefined && elapsed !== undefined && elapsed > first
+            ? elapsed - first
+            : backend?.samplingMs;
+        if (stream !== undefined && stream > 0) {
+          streamMs += stream;
+          streamedTokens += u.outputTokens;
         }
         stats.inputTokens += Math.max(
           0,
@@ -163,6 +180,7 @@ export async function readCodexCompaction(path: string | null | undefined, scope
         stats.outputTokens += u.outputTokens;
       }
       if (timed) stats.ttftMs = latency / timed;
+      if (stats.ttftMs === null && estimates) stats.preSamplingMs = preSamplingMs / estimates;
       if (durations === requests.size) stats.modelMs = measuredMs;
       if (streamMs && streamedTokens) stats.outputPerSecond = (1000 * streamedTokens) / streamMs;
       else if (!timed && ttftMs !== null && stats.modelMs > ttftMs && stats.outputTokens)

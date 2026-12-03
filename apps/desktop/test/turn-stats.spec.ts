@@ -173,13 +173,18 @@ test('the card stays inside a 430px window', async ({ page }) => {
   await page.screenshot({ path: resolve('.local/screenshots/turn-stats-narrow.png') });
 });
 
-test('a figure without a value is left out, and a partial report says so', async ({ page }) => {
+test('a report without streaming timestamps keeps both metrics and labels the elapsed-time speed', async ({
+  page,
+}) => {
   await open(page, { ...stats, ttftMs: null, outputPerSecond: null, partial: true });
   const line = page.locator('.turn-stats');
-  await expect(line.locator('button')).toHaveText('4.9万 tok');
+  await expect(line.locator('button')).toHaveText(
+    '4.9万 tok · 平均首字 未记录 · 平均速度 95.7 tok/s（含等待）',
+  );
   await line.locator('button').click();
-  await expect(line.locator('dt')).not.toContainText(['平均首字', '平均速度']);
-  await expect(line.getByText('可能偏小')).toBeVisible();
+  await expect(line.getByText('未记录', { exact: true })).toBeVisible();
+  await expect(line.getByText('95.7 tok/s（含等待）', { exact: true })).toBeVisible();
+  await expect(line.getByText(/可能偏小/)).toBeVisible();
 });
 
 test('the line is off until the setting is switched on', async ({ page }) => {

@@ -551,6 +551,7 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
                     threadId: thread,
                     turnId: p.turn.id,
                     timings: timings.snapshot(),
+                    responses: timings.responses,
                     durationMs:
                       p.turn.durationMs ??
                       (compactStartedAt === undefined
