@@ -37,11 +37,9 @@ export const statFields: StatField[] = [
     label: '平均首字',
     summary: true,
     value: (stats) =>
-      stats.ttftMs != null
-        ? seconds(stats.ttftMs)
-        : stats.preSamplingMs != null
-          ? `约 ${seconds(stats.preSamplingMs)}`
-          : null,
+      stats.ttftMs == null && stats.preSamplingMs != null
+        ? `约 ${seconds(stats.preSamplingMs)}`
+        : seconds(stats.ttftMs),
   },
   {
     key: 'speed',

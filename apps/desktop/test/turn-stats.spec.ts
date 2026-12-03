@@ -178,11 +178,20 @@ test('a report without streaming timestamps shows the elapsed-time speed in the 
 }) => {
   await open(page, { ...stats, ttftMs: null, outputPerSecond: null, partial: true });
   const line = page.locator('.turn-stats');
-  await expect(line.locator('button')).toHaveText('4.9万 tok · 平均 96 tok/s');
+  await expect(line.locator('button')).toHaveText('4.9万 tok · 平均首字 — · 平均 96 tok/s');
   await line.locator('button').click();
-  await expect(line.getByText('平均首字', { exact: true })).toHaveCount(0);
+  await expect(line.locator('dl > div').filter({ hasText: '平均首字' }).locator('dd')).toHaveText(
+    '—',
+  );
   await expect(line.getByText('95.7 tok/s', { exact: true })).toBeVisible();
   await expect(line.getByText(/可能偏小/)).toBeVisible();
+});
+
+test('the first-token estimate stays visible and marked as approximate', async ({ page }) => {
+  await open(page, { ...stats, ttftMs: null, preSamplingMs: 747 });
+  await expect(page.locator('.turn-stats > button')).toHaveText(
+    '4.9万 tok · 平均首字 约 747 ms · 平均 99 tok/s',
+  );
 });
 
 test('the line is off until the setting is switched on', async ({ page }) => {
