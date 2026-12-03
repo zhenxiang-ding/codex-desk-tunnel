@@ -473,6 +473,9 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
           }
           item(p.item, frame.method === 'item/completed');
           break;
+        case 'item/reasoning/textDelta':
+          if (p.delta && startedAt !== null) firstText ??= Math.round(activeMs());
+          break;
         case 'item/agentMessage/delta':
         case 'item/plan/delta':
         case 'item/reasoning/summaryTextDelta':

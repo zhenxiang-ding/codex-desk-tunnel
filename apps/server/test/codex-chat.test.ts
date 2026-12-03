@@ -398,6 +398,7 @@ test('standalone compact report uses the matching request once and only measured
   assert.equal(approximate?.preSamplingMs, 747);
   assert.equal(approximate?.outputPerSecond, 10000 / 2293);
   keyed(receipt.response_id, 900);
+    keyed(receipt.response_id, null);
   const exact = (await readCodexCompaction(path, { ...scope, responses: timings.responses }))
     ?.stats;
   assert.equal(exact?.ttftMs, 900);

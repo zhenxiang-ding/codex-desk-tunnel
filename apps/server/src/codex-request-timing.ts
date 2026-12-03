@@ -79,7 +79,7 @@ export class CodexRequestTimings {
           this.engine = { ttftMs, durationMs };
         if (typeof metrics.response_id === 'string' && metrics.response_id.length > 0) {
           const timing: ResponseTiming = { ttftMs, durationMs };
-          if (metrics.timing_scope === 'logical_turn' && metrics.num_engine_calls === 1) {
+          if (metrics.timing_scope === 'logical_turn') {
             const first = milliseconds(metrics.first_sampled_message_ttft_ms);
             const elapsed = milliseconds(metrics.total_turn_time_s);
             if (timing.ttftMs === undefined && first !== undefined) {
@@ -89,6 +89,7 @@ export class CodexRequestTimings {
             const engine = milliseconds(metrics.critical_path?.engine_iapi_total_ms);
             const sampling = milliseconds(metrics.critical_path?.sampling_and_stream_total_ms);
             if (
+              metrics.num_engine_calls === 1 &&
               engine !== undefined &&
               sampling !== undefined &&
               sampling > 0 &&
@@ -98,9 +99,16 @@ export class CodexRequestTimings {
               timing.preSamplingMs = engine - sampling;
             }
           }
-          if (this.responses.size >= 256)
+          const previous = this.responses.get(metrics.response_id);
+          if (!previous && this.responses.size >= 256)
             this.responses.delete(this.responses.keys().next().value!);
-          this.responses.set(metrics.response_id, timing);
+          // Later frames for the same response can contain only a subset of the timings.
+          this.responses.set(metrics.response_id, {
+            ttftMs: timing.ttftMs ?? previous?.ttftMs,
+            durationMs: timing.durationMs ?? previous?.durationMs,
+            samplingMs: timing.samplingMs ?? previous?.samplingMs,
+            preSamplingMs: timing.preSamplingMs ?? previous?.preSamplingMs,
+          });
         }
       } catch {
         /* Older CLI versions can omit the timing payload. */

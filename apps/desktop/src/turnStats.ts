@@ -18,10 +18,10 @@ const total = (stats: TurnStats) =>
   stats.inputTokens + stats.outputTokens + stats.cacheReadTokens + stats.cacheCreationTokens;
 const count = (value: number) => `${value.toLocaleString('zh-CN')} tok`;
 function outputSpeed(stats: TurnStats) {
-  if (stats.outputPerSecond != null) return `${stats.outputPerSecond.toFixed(1)} tok/s`;
+  if (stats.outputPerSecond != null) return stats.outputPerSecond;
   if (stats.modelMs > 0 && stats.outputTokens > 0)
-    return `${((stats.outputTokens * 1000) / stats.modelMs).toFixed(1)} tok/s（含等待）`;
-  return '未记录';
+    return (stats.outputTokens * 1000) / stats.modelMs;
+  return null;
 }
 
 export const statFields: StatField[] = [
@@ -40,18 +40,18 @@ export const statFields: StatField[] = [
       stats.ttftMs != null
         ? seconds(stats.ttftMs)
         : stats.preSamplingMs != null
-          ? `约 ${seconds(stats.preSamplingMs)}（采样前）`
-          : '未记录',
+          ? `约 ${seconds(stats.preSamplingMs)}`
+          : null,
   },
   {
     key: 'speed',
     label: '平均速度',
     summary: true,
-    value: outputSpeed,
-    short: (stats) =>
-      stats.outputPerSecond == null
-        ? `平均速度 ${outputSpeed(stats)}`
-        : `平均 ${Math.round(stats.outputPerSecond)} tok/s`,
+    value: (stats) => {
+      const speed = outputSpeed(stats);
+      return speed == null ? null : `${speed.toFixed(1)} tok/s`;
+    },
+    short: (stats) => `平均 ${Math.round(outputSpeed(stats)!)} tok/s`,
   },
   { key: 'modelTime', label: '模型用时', summary: false, value: (stats) => seconds(stats.modelMs) },
   {

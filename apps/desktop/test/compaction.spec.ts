@@ -177,7 +177,7 @@ for (const data of ['measured', 'unreported', 'tokensOnly'] as const) {
       data === 'measured'
         ? /100 tok.*平均首字.*平均 10 tok\/s/
         : data === 'tokensOnly'
-          ? /407 tok.*平均首字 未记录.*平均速度 39.5 tok\/s（含等待）/
+          ? /^407 tok · 平均 39 tok\/s$/
           : /^用量明细$/,
     );
     await summary.click();
