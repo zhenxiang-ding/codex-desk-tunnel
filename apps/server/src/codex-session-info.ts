@@ -2,6 +2,7 @@ import { createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
 import type { SessionStore } from './store.ts';
 import type { CodexAccount } from './codex-account.ts';
+import { takeRequestTiming, type RequestTiming } from './codex-request-timing.ts';
 import {
   codexTokensSchema,
   type CodexTokens,
@@ -36,7 +37,12 @@ function tokens(raw: Record<string, unknown> | undefined) {
 
 // A completed compaction can precede its final usage notification on stdio.
 // Read the CLI's persisted measurement, never estimate from the length of its summary.
-export type CompactScope = { threadId: string; turnId: string; durationMs?: number };
+export type CompactScope = {
+  threadId: string;
+  turnId: string;
+  durationMs?: number;
+  timings?: RequestTiming[];
+};
 export async function readCodexCompaction(path: string | null | undefined, scope?: CompactScope) {
   if (!path) return;
   const stream = createReadStream(path, { encoding: 'utf8' });
@@ -126,7 +132,28 @@ export async function readCodexCompaction(path: string | null | undefined, scope
         outputPerSecond: null,
         partial: false,
       };
+      const samples = scope?.timings?.slice() ?? [];
+      let timed = 0,
+        latency = 0,
+        streamMs = 0,
+        streamedTokens = 0,
+        measuredMs = 0,
+        durations = 0;
       for (const u of requests.values()) {
+        const sample = takeRequestTiming(samples, u);
+        if (sample) {
+          latency += sample.ttftMs;
+          timed++;
+          const ms = sample.durationMs ?? (requests.size === 1 ? durationMs : undefined);
+          if (ms !== undefined) {
+            measuredMs += ms;
+            durations++;
+            if (ms > sample.ttftMs) {
+              streamMs += ms - sample.ttftMs;
+              streamedTokens += u.outputTokens;
+            }
+          }
+        }
         stats.inputTokens += Math.max(
           0,
           u.inputTokens - u.cachedInputTokens - (u.cacheWriteInputTokens ?? 0),
@@ -135,7 +162,10 @@ export async function readCodexCompaction(path: string | null | undefined, scope
         stats.cacheCreationTokens += u.cacheWriteInputTokens ?? 0;
         stats.outputTokens += u.outputTokens;
       }
-      if (ttftMs !== null && stats.modelMs > ttftMs && stats.outputTokens)
+      if (timed) stats.ttftMs = latency / timed;
+      if (durations === requests.size) stats.modelMs = measuredMs;
+      if (streamMs && streamedTokens) stats.outputPerSecond = (1000 * streamedTokens) / streamMs;
+      else if (!timed && ttftMs !== null && stats.modelMs > ttftMs && stats.outputTokens)
         stats.outputPerSecond = (stats.outputTokens * 1000) / (stats.modelMs - ttftMs);
     }
     return { reading, stats };

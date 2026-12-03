@@ -6,6 +6,7 @@ import { CodexAccount } from './codex-account.ts';
 import { runCodexChat, type CodexInbox } from './codex-chat.ts';
 import { parseGoalAction, type GoalAction } from '@cc-desk-tunnel/protocol';
 import { codexTitle, readCodexCompaction, restoreCodexSessionInfo } from './codex-session-info.ts';
+import { CodexRequestTimings } from './codex-request-timing.ts';
 import { skillMention } from '@cc-desk-tunnel/protocol';
 import { codexTerminal } from './codex-terminal.ts';
 import {
@@ -1331,6 +1332,7 @@ export function createProxyServer(options: ServerOptions) {
       }
       const originalThread = store.codexThread(session.id);
       if (codex) {
+        const timings = new CodexRequestTimings();
         const observe = codexTerminalEvents(
           codex.cwd,
           originalThread,
@@ -1366,11 +1368,16 @@ export function createProxyServer(options: ServerOptions) {
                 reportCodexTurn(current, messageId, false, result?.stats);
               })(),
             ),
+          timings,
         );
-        bridge = await codexTerminalBridge(codex, (line, fromCli) => {
-          current.commandView?.observe(line, fromCli);
-          observe(line, fromCli);
-        });
+        bridge = await codexTerminalBridge(
+          codex,
+          (line, fromCli) => {
+            current.commandView?.observe(line, fromCli);
+            observe(line, fromCli);
+          },
+          timings,
+        );
       }
       if (closing || peer.socket.readyState !== WebSocket.OPEN)
         throw new Error('Connection closed');

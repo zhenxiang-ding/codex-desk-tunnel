@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import type { EventPayload } from '@cc-desk-tunnel/protocol';
 import { runCodexChat } from '../src/codex-chat.ts';
+import { CodexRequestTimings } from '../src/codex-request-timing.ts';
 import {
   compactedCodexUsage,
   readCodexCompaction,
@@ -305,6 +306,67 @@ test('standalone compact report uses the matching request once and only measured
   const measured = await readCodexCompaction(path, scope);
   assert.equal(measured?.stats?.ttftMs, 500);
   assert.equal(measured?.stats?.outputPerSecond, 10);
+  const timings = new CodexRequestTimings();
+  timings.begin(scope.threadId, scope.turnId);
+  const log = (name: string, ms: number, fields: string) =>
+    timings.observe(
+      `now INFO codex_otel.log_only: event.name="codex.${name}" ${fields} event.timestamp=${new Date(ms).toISOString()} conversation.id=${scope.threadId} model=test`,
+    );
+  log('api_request', 100, 'duration_ms=100 endpoint="/responses"');
+  log('sse_event', 200, 'event.kind=response.created');
+  log('sse_event', 400, 'event.kind=response.output_text.delta');
+  log('sse_event', 1400, 'event.kind=response.completed');
+  log(
+    'sse_event',
+    1400,
+    'event.kind=response.completed input_token_count=90 cached_token_count=40 output_token_count=10',
+  );
+  log('websocket_request', 2000, 'duration_ms=0');
+  const engine = JSON.stringify(
+    JSON.stringify({
+      type: 'responsesapi.websocket_timing',
+      timing_metrics: {
+        engine_service_ttft_total_ms: 600,
+        engine_service_total_ms: 1100,
+      },
+    }),
+  );
+  const context = `now TRACE codex_api::responses_websocket_timing: responses websocket timing thread_id="${scope.threadId}" turn_id="${scope.turnId}"`;
+  timings.observe(context + ' warmup=false connection_reused=true payload=' + engine);
+  log(
+    'sse_event',
+    3200,
+    'event.kind=response.completed input_token_count=90 cached_token_count=40 output_token_count=20',
+  );
+  writeFileSync(
+    path,
+    '\n' +
+      JSON.stringify({
+        type: 'token_usage_record',
+        payload: {
+          ...receipt,
+          response_id: 'second',
+          usage: { ...receipt.usage, output_tokens: 20, total_tokens: 110 },
+        },
+      }),
+    { flag: 'a' },
+  );
+  const multi = await readCodexCompaction(path, { ...scope, timings: timings.snapshot() });
+  assert.equal(multi?.stats?.requests, 2);
+  assert.equal(multi?.stats?.ttftMs, 500);
+  assert.equal(multi?.stats?.modelMs, 2500);
+  assert.equal(multi?.stats?.outputPerSecond, 20);
+  timings.begin(scope.threadId, 'next');
+  timings.observe(context + ' warmup=false connection_reused=true payload=' + engine);
+  timings.observe(
+    context.replace(scope.turnId, 'next') + ' warmup=true connection_reused=true payload=' + engine,
+  );
+  log(
+    'sse_event',
+    4000,
+    'event.kind=response.completed input_token_count=90 cached_token_count=40 output_token_count=20',
+  );
+  assert.deepEqual(timings.snapshot(), []);
 });
 test('stop interrupts an active Codex turn waiting on a tool decision', async () => {
   const controller = new AbortController();

@@ -1,7 +1,7 @@
 import { CodexItems, type CodexItem } from './codex-items.ts';
 import { configuredPermissions, memoryPreference } from './codex-account.ts';
 import { codexTitle, readCodexCompaction, titlePrompt } from './codex-session-info.ts';
-import { spawn } from 'node:child_process';
+import { CodexRequestTimings, spawnTimedCodex } from './codex-request-timing.ts';
 import { createInterface } from 'node:readline';
 import {
   codexTokensSchema,
@@ -65,11 +65,8 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
     emit({ type: 'message.delivery', messageId: chat.messageId, status: 'received' });
     return 'completed';
   }
-  const child = spawn(runtime.file, [...runtime.args, 'app-server'], {
-    cwd: runtime.cwd,
-    env: runtime.env,
-    stdio: ['pipe', 'pipe', 'ignore'],
-  });
+  const timings = new CodexRequestTimings();
+  const child = spawnTimedCodex(runtime, timings);
   const lines = createInterface({ input: child.stdout });
   const write = (frame: unknown) => {
     if (!child.stdin.destroyed && !child.stdin.writableEnded)
@@ -461,6 +458,7 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
           publishTitle(p.threadName);
           break;
         case 'turn/started':
+          timings.begin(thread, p.turn.id);
           completed = false;
           betweenGoalTurns = false;
           startedAt ??= performance.now();
@@ -505,14 +503,15 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
                 previousContext !== last.data.totalTokens ||
                 previousWindow !== window)
             ) {
+              const timing = contextOnly ? undefined : timings.take(last.data);
               emit({
                 type: 'codex.usage',
                 ...(contextOnly
                   ? { contextOnly: true as const }
                   : {
                       promptId,
-                      durationMs: Math.round(activeMs()),
-                      ttftMs: firstText,
+                      durationMs: timing?.durationMs ?? Math.round(activeMs()),
+                      ttftMs: timing?.ttftMs ?? firstText,
                     }),
                 model,
                 threadId: thread,
@@ -551,6 +550,7 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
                 ? {
                     threadId: thread,
                     turnId: p.turn.id,
+                    timings: timings.snapshot(),
                     durationMs:
                       p.turn.durationMs ??
                       (compactStartedAt === undefined

@@ -7,6 +7,7 @@ import {
   type TerminalActivity,
 } from '@cc-desk-tunnel/protocol';
 import { CodexItems } from './codex-items.ts';
+import type { CodexRequestTimings } from './codex-request-timing.ts';
 import { codexTitle, type CompactScope } from './codex-session-info.ts';
 
 // Observe the CLI's own RPC connection. Responses that hydrate old turns on resume are never replayed.
@@ -17,6 +18,7 @@ export function codexTerminalEvents(
   emit: (event: EventPayload) => void,
   activity: (value: TerminalActivity) => void,
   reportCompact?: (messageId: string, path: string | undefined, scope: CompactScope) => void,
+  timings?: CodexRequestTimings,
 ) {
   let thread = initial,
     model: string | undefined,
@@ -94,6 +96,7 @@ export function codexTerminalEvents(
         else if (p.status?.type === 'idle') activity('idle');
         break;
       case 'turn/started':
+        timings?.begin(thread, p.turn.id);
         items = new CodexItems(emit);
         users.clear();
         if (compact && !compact.turnId) compact.turnId = p.turn.id;
@@ -106,6 +109,7 @@ export function codexTerminalEvents(
               threadId: thread,
               turnId: p.turn.id,
               durationMs: p.turn.durationMs,
+              ...(timings && { timings: timings.snapshot() }),
             });
           compact = undefined;
         }
@@ -180,6 +184,8 @@ export function codexTerminalEvents(
         const total = codexTokensSchema.safeParse(p.tokenUsage?.total);
         const last = codexTokensSchema.safeParse(p.tokenUsage?.last);
         if (total.success && last.success) {
+          const timing =
+            lastTotal === total.data.totalTokens ? undefined : timings?.take(last.data);
           emit({
             type: 'codex.usage',
             model,
@@ -190,6 +196,8 @@ export function codexTerminalEvents(
               ? { contextOnly: true }
               : {
                   promptId: compact && compact.turnId === p.turnId ? compact.messageId : undefined,
+                  durationMs: timing?.durationMs,
+                  ttftMs: timing?.ttftMs,
                 }),
             window: p.tokenUsage.modelContextWindow ?? null,
           });

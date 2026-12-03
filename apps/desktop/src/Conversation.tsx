@@ -782,7 +782,7 @@ function TurnView({
           native={native}
           closing
           latest={latest}
-          footer={(turn.stats || compact) && <TurnStats stats={turn.stats} compact={!!compact} />}
+          footer={(turn.stats || compact) && <TurnStats stats={turn.stats} />}
         />
       ) : (
         turn.endedAt &&
@@ -790,7 +790,7 @@ function TurnView({
           <div className={`message assistant${latest ? ' latest' : ''}`}>
             <div className="message-footer">
               {compact && <CopyButton text={compactText(compact, false, live.now)} />}
-              <TurnStats stats={turn.stats} compact={!!compact} />
+              <TurnStats stats={turn.stats} />
             </div>
           </div>
         )

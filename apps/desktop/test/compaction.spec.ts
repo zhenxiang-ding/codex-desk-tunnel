@@ -174,11 +174,11 @@ for (const data of ['measured', 'unreported'] as const) {
     await expect(footer.getByRole('button', { name: '复制消息' })).toBeVisible();
     const summary = footer.locator('.turn-stats > button');
     await expect(summary).toContainText(
-      data === 'measured'
-        ? /100 tok.*平均首字.*平均 10 tok\/s/
-        : /Token 用量 未提供.*平均首字 未提供/,
+      data === 'measured' ? /100 tok.*平均首字.*平均 10 tok\/s/ : /^用量明细$/,
     );
     await summary.click();
-    await expect(footer.getByRole('dialog', { name: '本轮用量' })).toContainText('缓存读取');
+    await expect(footer.getByRole('dialog', { name: '本轮用量' })).toContainText(
+      data === 'measured' ? '缓存读取' : 'Codex 未返回本轮请求的用量',
+    );
   });
 }
