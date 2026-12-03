@@ -115,7 +115,7 @@ export default function Composer({
   quota: AccountQuota | null;
   openAccount: () => void;
   // Sends the draft, or the text given instead of it.
-  send: (text?: string) => void;
+  send: (text?: string, steer?: boolean) => void;
   // Present when the session's last turn was stopped or cut off: takes it up again without a message.
   resume?: () => void;
   compact: () => void;
@@ -432,7 +432,10 @@ export default function Composer({
     setDraft('');
     return true;
   }
-  function submit() {
+  const followUp =
+    codex && !!session.activeRun && session.activeRun.surface !== 'terminal' && !inputDisabled;
+  const steerKeys = /Mac/i.test(navigator.platform) ? '⌘+Enter' : 'Ctrl+Enter';
+  function submit(steer = false) {
     if (commandRun && !tooLong) {
       if (dispatchCommand(draft)) return;
       void client
@@ -454,8 +457,13 @@ export default function Composer({
     }
     if (tooLong || (inputDisabled && !(goalDuringRun && parseCodexCommand(draft)?.name === 'goal')))
       return;
+    const command = followUp && parseCodexCommand(draft);
+    if (command && command.name !== 'goal') {
+      setSlashError('请在当前运行结束后执行此命令。');
+      return;
+    }
     if (codex && dispatchCommand(draft)) return;
-    send();
+    send(undefined, followUp && steer);
   }
   const shownItems: typeof items = codex
     ? codexCommands(typed, serviceTiers).map(({ name, description }) => ({
@@ -464,7 +472,8 @@ export default function Composer({
         icon: <SquareSlash />,
         detail: description,
         disabled:
-          commandBusy || (inputDisabled && !commandRun && !(goalDuringRun && name === 'goal')),
+          commandBusy ||
+          ((inputDisabled || followUp) && !commandRun && !(goalDuringRun && name === 'goal')),
         run: () => dispatchCommand('/' + name),
       }))
     : items;
@@ -691,7 +700,9 @@ export default function Composer({
               ? '继续对话，或展开命令操作'
               : session.activeRun?.surface === 'terminal'
                 ? '会话在终端中打开，结束终端后可以在这里接着聊'
-                : '随心输入…'
+                : followUp
+                  ? `Enter 排队，${steerKeys} 立即补充当前任务`
+                  : '随心输入…'
           }
           value={draft}
           disabled={inputDisabled && !goalDuringRun && !commandRun}
@@ -737,7 +748,7 @@ export default function Composer({
               if (!menuShown && matchMedia('(pointer: coarse)').matches) return;
               event.preventDefault();
               if (!menuShown) {
-                submit();
+                submit(event.ctrlKey || event.metaKey);
               } else if (!shownItems[at].disabled) shownItems[at].run();
             }
           }}
@@ -842,8 +853,20 @@ export default function Composer({
               <button
                 type="submit"
                 className="icon-button send-button"
-                aria-label="发送消息"
-                title={tooLong ? `消息超过 ${messageLimit} 字，删减后再发送` : '发送消息'}
+                aria-label={followUp ? '排队发送' : '发送消息'}
+                title={
+                  tooLong
+                    ? `消息超过 ${messageLimit} 字，删减后再发送`
+                    : followUp
+                      ? `排队发送（${steerKeys} 立即补充）`
+                      : '发送消息'
+                }
+                onClick={(event) => {
+                  if (followUp && (event.ctrlKey || event.metaKey)) {
+                    event.preventDefault();
+                    submit(true);
+                  }
+                }}
                 disabled={
                   !draft.trim() ||
                   tooLong ||

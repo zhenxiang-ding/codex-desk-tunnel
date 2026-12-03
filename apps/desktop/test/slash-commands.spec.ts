@@ -22,7 +22,7 @@ const commands = [
   { name: 'workflow-launch-exec', description: 'Execute a workflow handoff', argumentHint: '' },
 ];
 
-async function open(page: Page, codex = false) {
+async function open(page: Page, codex = false, running = false) {
   const now = new Date().toISOString();
   const connectionId = randomUUID();
   const session: Session = {
@@ -35,7 +35,9 @@ async function open(page: Page, codex = false) {
     effort: null,
     createdAt: now,
     updatedAt: now,
-    activeRun: null,
+    activeRun: running
+      ? { id: randomUUID(), connectionId, status: 'running', surface: 'chat' }
+      : null,
   };
   const sent: string[] = [];
   let sequence = 1;
@@ -48,7 +50,7 @@ async function open(page: Page, codex = false) {
         send({
           type: 'ready',
           protocolVersion: PROTOCOL_VERSION,
-          version: codex ? '0.1.16' : '0.0.1',
+          version: running ? '0.1.19' : codex ? '0.1.16' : '0.0.1',
           ...(codex && { accountProvider: 'codex' }),
           connectionId,
           adapter: 'claude-code',
@@ -98,7 +100,11 @@ async function open(page: Page, codex = false) {
           });
       }
       if (message.type === 'message.send') {
-        sent.push(message.text);
+        sent.push(
+          message.steerRunId === session.activeRun?.id && message.steerRunId
+            ? 'steer:' + message.text
+            : message.text,
+        );
         if (codex) {
           const goal =
             message.text === '/goal clear'
@@ -145,6 +151,21 @@ async function open(page: Page, codex = false) {
 }
 
 const box = (page: Page) => page.getByRole('textbox', { name: '消息' });
+test('a running Codex chat queues Enter and button sends, and Ctrl+Enter steers the active run', async ({
+  page,
+}) => {
+  const sent = await open(page, true, true);
+  const input = box(page);
+  await input.fill('第一条待发');
+  await input.press('Enter');
+  await expect.poll(() => sent.slice()).toEqual(['第一条待发']);
+  await input.fill('即时补充');
+  await input.press('Control+Enter');
+  await expect.poll(() => sent.slice()).toEqual(['第一条待发', 'steer:即时补充']);
+  await input.fill('第二条待发');
+  await page.getByRole('button', { name: '排队发送' }).click();
+  await expect.poll(() => sent.slice()).toEqual(['第一条待发', 'steer:即时补充', '第二条待发']);
+});
 test('Codex goals can be reopened, resumed and cleared without opening or stopping a terminal', async ({
   page,
 }) => {

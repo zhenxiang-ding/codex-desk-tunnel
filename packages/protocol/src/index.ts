@@ -499,6 +499,7 @@ export const eventPayloadSchema = z.discriminatedUnion('type', [
     messageId: id,
     text: z.string(),
     scenario: scenarioSchema,
+    queuedFollowUp: z.literal(true).optional(),
     // Sent by the "continue" button rather than written: the page shows a mark in place of the text.
     continued: z.boolean().optional(),
   }),
@@ -1170,6 +1171,7 @@ export const commandSchema = z.discriminatedUnion('type', [
       type: z.literal('message.send'),
       ...request,
       sessionId: id,
+      steerRunId: id.optional(),
       text: z.string().trim().min(1).max(16000),
       scenario: scenarioSchema.default('chat'),
     })

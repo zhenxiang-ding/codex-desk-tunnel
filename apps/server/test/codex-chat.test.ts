@@ -31,6 +31,10 @@ createInterface({input:process.stdin}).on('line',line=>{
    note('turn/completed',{turn:{id:turn,status:'completed'}});return;
  }
  if(method==='initialized')return;
+ if(method==='turn/steer'){
+   if(params.threadId!==thread || params.expectedTurnId!==turn || !params.clientUserMessageId) return process.exit(12);
+   return params.input[0].text==='补充说明' ? send({id,result:{turnId:turn}}) : send({id,error:{message:'turn closed'}});
+ }
  if(method==='initialize')return send({id,result:{}});
  if(method==='thread/sample' && params.threadId===thread && params.expectedTurnId===turn)return send({id,result:{text:'检查设备名称',sourceTurnId:turn}});
  if(method==='config/read')return send({id,result:{config:{model:'fixture-model',model_reasoning_effort:'low',approvals_reviewer:'user'}}});
@@ -56,6 +60,7 @@ function fixture(
   approve: () => Promise<boolean>,
   thread?: string,
   serviceTier?: string,
+  goalControls?: Parameters<typeof runCodexChat>[0]['goalControls'],
 ) {
   const events: EventPayload[] = [];
   let bound = '';
@@ -71,6 +76,7 @@ function fixture(
       },
     },
     thread,
+    goalControls,
     generateTitle: true,
     choice: thread
       ? { model: 'second-model', effort: 'high', serviceTier }
@@ -128,6 +134,31 @@ test('structured Codex turns resume, keep tool decisions and deliver streamed te
   }
 });
 
+test('steering targets the live turn and a rejected steer leaves its approval and response intact', async () => {
+  const controls: NonNullable<Parameters<typeof runCodexChat>[0]['goalControls']> = {};
+  const good = randomUUID(),
+    bad = randomUUID();
+  const chat = fixture(
+    AbortSignal.timeout(5000),
+    async () => {
+      controls.steer!('补充说明', good);
+      controls.steer!('过期', bad);
+      return true;
+    },
+    undefined,
+    undefined,
+    controls,
+  );
+  assert.equal(await chat.done, 'completed');
+  assert.deepEqual(
+    chat.events
+      .filter((e) => e.type === 'message.delivery' && [good, bad].some((id) => id === e.messageId))
+      .map((e) => e.type === 'message.delivery' && e.status),
+    ['received', 'not_sent'],
+  );
+  assert.equal(chat.events.filter((e) => e.type === 'text.delta').length, 1);
+  assert.equal(controls.steer, undefined);
+});
 test('restore the real post-compaction count without billing a model request or moving the session', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'cxdt-compacted-'));
   const store = new SessionStore(dir);

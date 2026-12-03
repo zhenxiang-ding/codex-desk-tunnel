@@ -193,8 +193,10 @@ export type Run = {
   // Output still arriving in pieces: sent on as it comes, recorded once it is whole.
   open?: Fragment;
   input?: NativeInput;
+  codexQueue?: { messageId: string; text: string }[];
   controls: {
     goal?: (action: GoalAction, messageId: string) => void;
+    steer?: (text: string, messageId: string) => void;
     refresh?: (asked?: boolean) => Promise<void>;
     stopTask?: (taskId: string) => Promise<void>;
     backgroundTask?: (toolId: string) => Promise<boolean>;
@@ -783,6 +785,8 @@ export function createProxyServer(options: ServerOptions) {
   function finish(run: Run, status: 'completed' | 'cancelled' | 'failed', reason?: string) {
     if (runs.get(run.sessionId) !== run) return;
     run.input?.close();
+    for (const { messageId } of run.codexQueue ?? [])
+      emit(run, { type: 'message.delivery', messageId, status: 'not_sent' });
     if (run.toolId && !run.toolFinished) {
       emit(run, {
         type: 'tool.result',
@@ -818,6 +822,8 @@ export function createProxyServer(options: ServerOptions) {
     messageId: string,
     compact: boolean,
   ) {
+    let submittedToCodex = false;
+    let received = false;
     try {
       const door = seats.get(run.device)?.door?.ssh;
       if (!door && !compact) throw new Error('项目设备的 SSH 通道未连接。');
@@ -831,6 +837,13 @@ export function createProxyServer(options: ServerOptions) {
         bin,
       );
       const previousReading = store.lastCodexEvent(session.id, 'codex.usage')?.payload;
+      const skills =
+        text.includes('[$') && codexAccount
+          ? (await codexAccount.skills(runtime.cwd)).filter((skill) =>
+              text.includes(skillMention(skill)),
+            )
+          : undefined;
+      submittedToCodex = !run.controller.signal.aborted;
       const status = await runCodexChat({
         previousReading: previousReading?.type === 'codex.usage' ? previousReading : undefined,
         generateTitle:
@@ -838,20 +851,24 @@ export function createProxyServer(options: ServerOptions) {
         compact,
         runtime,
         goalControls: run.controls,
+        hasQueuedInput: () => !!run.codexQueue?.length,
         choice: session.codex,
-        skills:
-          text.includes('[$') && codexAccount
-            ? (await codexAccount.skills(runtime.cwd)).filter((skill) =>
-                text.includes(skillMention(skill)),
-              )
-            : undefined,
+        skills,
         thread: store.codexThread(session.id),
         message: text,
         messageId,
         signal: run.controller.signal,
         bind: (id) => store.bindCodexThread(session.id, id),
         usage: (usage) => store.codexUsage(session.id, usage),
-        emit: (event) => emit(run, event),
+        emit: (event) => {
+          if (
+            event.type === 'message.delivery' &&
+            event.messageId === messageId &&
+            event.status === 'received'
+          )
+            received = true;
+          emit(run, event);
+        },
         approve: (toolId, reason) =>
           new Promise<boolean>((resolve) => {
             if (run.controller.signal.aborted) return resolve(false);
@@ -872,9 +889,29 @@ export function createProxyServer(options: ServerOptions) {
       const { mainRequests, ...figures } = usage.turnStats(session.id, { promptIds: [messageId] });
       if (figures.requests)
         emit(run, { type: 'turn.stats', messageId, ...figures, partial: status !== 'completed' });
+      if (status === 'completed' && !run.controller.signal.aborted) {
+        const next = run.codexQueue?.shift();
+        if (next) {
+          emit(run, { type: 'message.delivery', messageId: next.messageId, status: 'submitted' });
+          track(codexChat(run, store.get(session.id).session, next.text, next.messageId, false));
+          return;
+        }
+      }
+      if (!received && status === 'cancelled')
+        emit(run, {
+          type: 'message.delivery',
+          messageId,
+          status: submittedToCodex ? 'unconfirmed' : 'not_sent',
+        });
       finish(run, status, run.cancelReason);
       if (!compact && status === 'completed') armCompaction(session.id);
     } catch (error) {
+      if (!received)
+        emit(run, {
+          type: 'message.delivery',
+          messageId,
+          status: submittedToCodex ? 'unconfirmed' : 'not_sent',
+        });
       if (!run.controller.signal.aborted)
         emit(run, {
           type: 'run.error',
@@ -1809,6 +1846,12 @@ export function createProxyServer(options: ServerOptions) {
         throw new DomainError('request_conflict', '请求 ID 已被其他内容使用。');
       return;
     }
+    if (
+      command.type === 'message.send' &&
+      command.steerRunId &&
+      (!codexAccount || session.activeRun?.id !== command.steerRunId)
+    )
+      throw new DomainError('run_inactive', '当前运行已结束，请重新发送。');
     if (session.activeRun) {
       const active = runs.get(command.sessionId);
       const goal = codexAccount && command.type === 'message.send' && parseGoalAction(text);
@@ -1817,6 +1860,37 @@ export function createProxyServer(options: ServerOptions) {
         active.controls.goal(goal, command.requestId);
         peer.subscriptions.add(command.sessionId);
         emit(active, { type: 'message.user', messageId: command.requestId, text, scenario });
+        return;
+      }
+      if (codexAccount && command.type === 'message.send' && active?.codexQueue && peer && !goal) {
+        target(peer, session);
+        if (active.controller.signal.aborted)
+          throw new DomainError('run_finishing', '当前运行正在停止，请稍后发送。');
+        if (command.steerRunId) {
+          if (!active.controls.steer)
+            throw new DomainError(
+              'turn_unavailable',
+              '当前轮次尚未就绪，可以按 Enter 将消息排队。',
+            );
+          active.controls.steer(text, command.requestId);
+        } else {
+          if (active.codexQueue.length >= 32)
+            throw new DomainError('input_busy', '待发队列已满，请稍后发送。');
+          active.codexQueue.push({ messageId: command.requestId, text });
+        }
+        peer.subscriptions.add(command.sessionId);
+        emit(active, {
+          type: 'message.user',
+          messageId: command.requestId,
+          text,
+          scenario,
+          ...(!command.steerRunId && { queuedFollowUp: true as const }),
+        });
+        emit(active, {
+          type: 'message.delivery',
+          messageId: command.requestId,
+          status: command.steerRunId ? 'submitted' : 'queued',
+        });
         return;
       }
       if (!options.claude || command.type !== 'message.send' || !active?.input)
@@ -1849,6 +1923,7 @@ export function createProxyServer(options: ServerOptions) {
       plans: new Set(),
       answered: new Set(),
       controls: {},
+      codexQueue: codexAccount ? [] : undefined,
       stats: inOrder(),
     };
     runs.set(command.sessionId, run);

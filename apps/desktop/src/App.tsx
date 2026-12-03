@@ -494,7 +494,9 @@ export function App({
     !connected ||
     busy ||
     !!history?.loading ||
-    (codexMode && (!!selected?.activeRun || state.account?.loggedIn === false)) ||
+    (codexMode &&
+      (state.account?.loggedIn === false ||
+        (!!selected?.activeRun && (!state.service || isNewer('0.1.19', state.service))))) ||
     selected?.activeRun?.surface === 'terminal' ||
     (!!selected?.activeRun && (!nativeMode || !ownsRun)) ||
     refreshing;
@@ -1201,12 +1203,18 @@ export function App({
       show(response.sessionId);
     });
   }
-  async function send(text = draft) {
+  async function send(text = draft, steer = false) {
     if (!selected || !text.trim() || inputDisabled) return;
     const sessionId = selected.id;
     setSlashOpen(false);
     await act(async () => {
-      await client.request({ type: 'message.send', sessionId, text, scenario });
+      await client.request({
+        type: 'message.send',
+        sessionId,
+        text,
+        scenario,
+        ...(steer && selected.activeRun && { steerRunId: selected.activeRun.id }),
+      });
       setDraft(sessionId, '');
     });
   }
@@ -2312,8 +2320,8 @@ export function App({
                 nativeSession={nativeSession}
                 metrics={metrics}
                 quota={quota}
-                send={(text) => {
-                  void send(text);
+                send={(text, steer) => {
+                  void send(text, steer);
                 }}
                 resume={stopped && !inputDisabled ? resume : undefined}
                 compact={() => {

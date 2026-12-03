@@ -69,6 +69,8 @@ export type TranscriptItem =
 export function transcript(events: SessionEvent[]): TranscriptItem[] {
   const items: TranscriptItem[] = [];
   const byId = new Map<string, TranscriptItem>();
+  // Keep replies to the running prompt above follow-ups until each starts its own turn.
+  const queued = new Map<string, Text>();
   const byApproval = new Map<string, Extract<TranscriptItem, { kind: 'tool' }>>();
   let compacting: Compact | undefined;
   const terminals = new Set<string>();
@@ -79,8 +81,8 @@ export function transcript(events: SessionEvent[]): TranscriptItem[] {
   for (const { runId, sequence, payload, createdAt: at } of events) {
     if (payload.type === 'run.status' && payload.surface === 'terminal') terminals.add(runId);
     // What the "continue" button sent is no words of the user's: the turn it starts shows a mark for it.
-    if (payload.type === 'message.user')
-      add({
+    if (payload.type === 'message.user') {
+      const message: Text = {
         kind: 'user',
         id: payload.messageId,
         runId,
@@ -88,10 +90,19 @@ export function transcript(events: SessionEvent[]): TranscriptItem[] {
         ...(payload.continued ? { continued: true } : {}),
         ...(terminals.has(runId) ? { terminal: true } : {}),
         at,
-      });
+      };
+      if (payload.queuedFollowUp) {
+        queued.set(message.id, message);
+        byId.set(message.id, message);
+      } else add(message);
+    }
     if (payload.type === 'message.delivery') {
       const item = byId.get(payload.messageId);
       if (item?.kind === 'user') item.delivery = payload.status;
+      if (item?.kind === 'user' && payload.status !== 'queued' && queued.delete(item.id)) {
+        item.at = at;
+        items.push(item);
+      }
     }
     if (payload.type === 'text.delta') {
       const existing = byId.get(payload.messageId);
@@ -245,7 +256,7 @@ export function transcript(events: SessionEvent[]): TranscriptItem[] {
         at,
       });
   }
-  return items;
+  return items.concat([...queued.values()]);
 }
 
 type Tool = Extract<TranscriptItem, { kind: 'tool' }>;

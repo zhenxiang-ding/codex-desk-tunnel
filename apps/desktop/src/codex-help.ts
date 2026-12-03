@@ -72,7 +72,9 @@ export const codexArticles: Article[] = [
     icon: MessagesSquare,
     lead: '消息、命令、输出和审批都在同一条对话里。',
     blocks: [
-      p('Enter 发送，Shift+Enter 换行。点加号添加文件，Codex 会通过项目设备访问提供的文件路径。'),
+      p(
+        'Enter 发送，Shift+Enter 换行。Codex 运行中按 Enter 把消息排在当前任务之后，按 Ctrl+Enter（macOS 用 ⌘+Enter）立即给当前任务补充指示。点加号可添加项目设备上的文件路径。',
+      ),
       p(
         '展开工具记录可查看命令和结果。点停止可以中断本轮；再次打开同一会话，下一条消息继续使用该线程。',
       ),

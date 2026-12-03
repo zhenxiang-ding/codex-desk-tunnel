@@ -6,6 +6,8 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import childProcess, { type SpawnOptions } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import type { TestContext } from 'node:test';
 import { WebSocket } from 'ws';
 import { PROTOCOL_VERSION, serverMessageSchema } from '@cc-desk-tunnel/protocol';
@@ -15,6 +17,7 @@ import { quotas } from '../src/claude.ts';
 import { createProxyServer, upgradeHeld } from '../src/server.ts';
 import { SessionStore } from '../src/store.ts';
 import { serviceVersion } from '../src/updates.ts';
+import { Door } from '../src/tunnel.ts';
 
 const token = 'offline-test-' + randomUUID();
 // One computer unless a test is about several.
@@ -77,9 +80,15 @@ class Client {
   }
 }
 
-async function fixture(t: TestContext, stepMs = 2, graceMs?: number) {
+async function fixture(t: TestContext, stepMs = 2, graceMs?: number, codex = false) {
   const directory = mkdtempSync(join(tmpdir(), 'cc-desk-tunnel-test-'));
-  const server = createProxyServer({ token, dataDir: directory, stepMs, graceMs });
+  const server = createProxyServer({
+    token,
+    dataDir: directory,
+    stepMs,
+    graceMs,
+    ...(codex && { terminalRuntime: 'codex', tunnel: {} }),
+  });
   const url = await server.listen(0);
   const clients: Client[] = [];
   t.after(async () => {
@@ -105,6 +114,85 @@ async function fixture(t: TestContext, stepMs = 2, graceMs?: number) {
   }
   return { directory, server, url, clients, connect, create };
 }
+
+test('Codex queues messages FIFO on the service, including across reconnect and duplicate submission', async (t) => {
+  // Only the SSH door and Codex executable are stand-ins. Use real WebSockets, persistence and turn RPCs.
+  t.mock.method(Door.prototype, 'start', async function (this: Door) {
+    this.ssh = { configPath: join(this.directory, 'test-config') };
+  });
+  const spawn = childProcess.spawn;
+  const script = `
+    const fs = require('node:fs'), thread = '10000000-0000-4000-8000-000000000009';
+    const send = v => console.log(JSON.stringify(v));
+    require('node:readline').createInterface({input:process.stdin}).on('line', raw => {
+      const {id,method,params} = JSON.parse(raw);
+      if (id == null) return;
+      if (method === 'turn/start') {
+        const text = params.input[0].text, turn = {id:params.clientUserMessageId,status:'completed'};
+        fs.appendFileSync('order', text + '\\n');
+        send({id,result:{turn}});
+        const finish = () => send({method:'turn/completed',params:{threadId:thread,turn}});
+        if (text === 'first' || text === 'hold') {
+          const timer = setInterval(() => { if (fs.existsSync('release-' + text)) {clearInterval(timer);finish();} },10);
+        } else finish();
+      } else send({id,result:{data:[],config:{},thread:{id:thread,name:'test'}}});
+    });`;
+  const patched = t.mock.method(
+    childProcess,
+    'spawn',
+    (file: string, args: string[], options: SpawnOptions) =>
+      file === 'codex'
+        ? spawn(process.execPath, ['-e', script], options)
+        : spawn(file, args, options),
+  );
+  syncBuiltinESMExports();
+  t.after(() => {
+    patched.mock.restore();
+    syncBuiltinESMExports();
+  });
+  const f = await fixture(t, 2, 10000, true);
+  let client = await f.connect();
+  const sessionId = await f.create(client);
+  const send = (text: string, requestId = randomUUID()) => {
+    client.send({ type: 'message.send', sessionId, text, requestId });
+    return client.wait((m) => m.type === 'response' && m.requestId === requestId && m.ok);
+  };
+  await send('first');
+  const second = randomUUID();
+  await send('second', second);
+  await send('third');
+  client.socket.terminate();
+  client = await f.connect();
+  await send('second', second);
+  const cwd = join(f.directory, 'codex', sessionId);
+  writeFileSync(join(cwd, 'release-first'), '');
+  await client.request({ type: 'session.subscribe', sessionId });
+  const waitDone = async () => {
+    for (let tries = 0; f.server.store.get(sessionId).session.activeRun && tries < 300; tries++)
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(f.server.store.get(sessionId).session.activeRun, null);
+  };
+  await waitDone();
+  const order = () => readFileSync(join(cwd, 'order'), 'utf8').trim().split('\n');
+  assert.deepEqual(order(), ['first', 'second', 'third']);
+  await send('hold');
+  const never = randomUUID();
+  await send('never', never);
+  const runId = f.server.store.get(sessionId).session.activeRun!.id;
+  await client.request({ type: 'run.cancel', sessionId, runId });
+  await waitDone();
+  assert.ok(!order().includes('never'));
+  assert.ok(
+    f.server.store
+      .history(sessionId, randomUUID())
+      .events.some(
+        ({ payload }) =>
+          payload.type === 'message.delivery' &&
+          payload.messageId === never &&
+          payload.status === 'not_sent',
+      ),
+  );
+});
 
 test('requires authentication, rejects wrong token/version/origin and accepts health', async (t) => {
   const f = await fixture(t);

@@ -2,6 +2,7 @@ import { CodexItems, type CodexItem } from './codex-items.ts';
 import { configuredPermissions, memoryPreference } from './codex-account.ts';
 import { codexTitle, compactedCodexUsage, titlePrompt } from './codex-session-info.ts';
 import { spawn } from 'node:child_process';
+import { DomainError } from './errors.ts';
 import { createInterface } from 'node:readline';
 import {
   codexTokensSchema,
@@ -35,7 +36,11 @@ interface Chat {
   usage: (tokens: CodexTokens) => void;
   emit: (event: EventPayload) => void;
   approve: (id: string, reason: string) => Promise<boolean>;
-  goalControls?: { goal?: (action: GoalAction, messageId: string) => void };
+  goalControls?: {
+    goal?: (action: GoalAction, messageId: string) => void;
+    steer?: (text: string, messageId: string) => void;
+  };
+  hasQueuedInput?: () => boolean;
 }
 const print = (value: unknown) =>
   (typeof value === 'string' ? value : (JSON.stringify(value) ?? '')).slice(0, 24000);
@@ -103,7 +108,13 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
     pending.set(id, {
       method,
       timer: setTimeout(
-        () => abortWith(new Error('Codex CLI 没有响应 ' + method)),
+        () => {
+          if (method !== 'turn/steer') return abortWith(new Error('Codex CLI 没有响应 ' + method));
+          pending.delete(id);
+          const messageId = steers.get(id);
+          steers.delete(id);
+          if (messageId) emit({ type: 'message.delivery', messageId, status: 'unconfirmed' });
+        },
         method === 'thread/sample' ? 12000 : 30000,
       ),
     });
@@ -111,6 +122,22 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
     return id;
   };
   const goalRequests = new Map<number, { action: GoalAction; messageId: string }>();
+  const steers = new Map<number, string>();
+  function steer(text: string, messageId: string) {
+    if (!turn || !thread || completed || signal.aborted || chat.compact)
+      throw new DomainError(
+        'turn_unavailable',
+        '当前轮次尚未就绪或已结束，可以按 Enter 将消息排队。',
+      );
+    if (steers.size >= 32) throw new DomainError('input_busy', '已有较多补充消息等待确认。');
+    const id = request('turn/steer', {
+      threadId: thread,
+      expectedTurnId: turn,
+      clientUserMessageId: messageId,
+      input: [{ type: 'text', text }],
+    });
+    steers.set(id, messageId);
+  }
   let goalActive = false,
     betweenGoalTurns = false,
     previousGoal: string | undefined;
@@ -223,6 +250,21 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
         if (!sent) continue;
         clearTimeout(sent.timer);
         pending.delete(frame.id);
+        const steered = steers.get(frame.id);
+        if (steered) {
+          steers.delete(frame.id);
+          emit({
+            type: 'message.delivery',
+            messageId: steered,
+            status: frame.error ? 'not_sent' : 'received',
+          });
+          if (frame.error)
+            emit({
+              type: 'native.notice',
+              text: '即时补充未送达：' + print(frame.error.message).slice(0, 600),
+            });
+          continue;
+        }
         const goalRequestSent = goalRequests.get(frame.id);
         if (goalRequestSent) {
           goalRequests.delete(frame.id);
@@ -299,7 +341,10 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
             if (!thread || !/^[a-f0-9-]{36}$/i.test(thread))
               throw new Error('Codex 返回的会话 ID 无效。');
             chat.bind(thread);
-            if (chat.goalControls) chat.goalControls.goal = goalRequest;
+            if (chat.goalControls) {
+              chat.goalControls.goal = goalRequest;
+              chat.goalControls.steer = steer;
+            }
             rolloutPath = result.thread.path;
             publishTitle(result.thread.name);
             if (chat.previousReading?.threadId === thread) {
@@ -426,6 +471,7 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
         }
         case 'turn/completed':
           if (turn && p.turn.id !== turn) break;
+          turn = undefined;
           if (signal.aborted || p.turn.status === 'interrupted') return 'cancelled';
           if (p.turn.status !== 'completed')
             throw new Error(
@@ -439,7 +485,7 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
             )
               emit({ type: 'codex.usage', threadId: thread, model, contextOnly: true, ...reading });
           }
-          if (!chat.compact && (goalActive || goalRequests.size)) {
+          if (!chat.compact && ((goalActive && !chat.hasQueuedInput?.()) || goalRequests.size)) {
             betweenGoalTurns = true;
             turn = undefined;
             startedAt = null;
@@ -463,7 +509,12 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
     if (signal.aborted) return 'cancelled';
     throw failure ?? new Error('Codex 在本轮完成前断开了连接。');
   } finally {
-    if (chat.goalControls) delete chat.goalControls.goal;
+    if (chat.goalControls) {
+      delete chat.goalControls.goal;
+      delete chat.goalControls.steer;
+    }
+    for (const messageId of steers.values())
+      emit({ type: 'message.delivery', messageId, status: 'unconfirmed' });
     signal.removeEventListener('abort', stop);
     clearTimeout(stopTimer);
     for (const sent of pending.values()) clearTimeout(sent.timer);
