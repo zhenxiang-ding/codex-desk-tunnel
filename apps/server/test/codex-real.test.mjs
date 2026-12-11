@@ -2,6 +2,7 @@ import { CodexAccount } from '../src/codex-account.ts';
 import { codexForkPoint } from '../src/codex-fork.ts';
 import { SessionStore } from '../src/store.ts';
 import { runCodexChat } from '../src/codex-chat.ts';
+import { transcript } from '../../desktop/src/transcript.ts';
 import { codexTerminalBridge } from '../src/codex-terminal-bridge.ts';
 import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
@@ -15,7 +16,7 @@ import { randomUUID } from 'node:crypto';
 import { WebSocket } from 'ws';
 // Set CODEX_CLI_TEST_BIN to the pinned CLI executable. All model traffic goes to the loopback fixture.
 test(
-  'official Codex CLI config, chat, steering, durable resume and background task continuation',
+  'official Codex CLI config, chat, steering, durable resume and late background results',
   { skip: !process.env.CODEX_CLI_TEST_BIN, timeout: 100000 },
   async (t) => {
     const cli = resolve(process.env.CODEX_CLI_TEST_BIN),
@@ -94,6 +95,7 @@ test(
     let beforeResponse;
     let nextTool;
     let childMayReply;
+    let releaseRunningShell;
     const inputs = [];
     const server = createServer(async (req, res) => {
       const body = [];
@@ -109,6 +111,8 @@ test(
       nextTool = undefined;
       if (childMayReply && JSON.stringify(inputs.at(-1).at(-1)).includes('CHILD_FIXTURE'))
         await childMayReply;
+      if (releaseRunningShell && JSON.stringify(inputs.at(-1).at(-1)).includes('QUEUED_FIXTURE'))
+        await releaseRunningShell();
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       const response = {
         id: 'resp_' + call,
@@ -434,7 +438,14 @@ test(
         mkdirSync(taskCwd);
         const bindings = [];
         const waiting = [];
-        const events = [];
+        const prompt = `start background ${kind} fixture`;
+        const messageId = randomUUID();
+        const queuedId = randomUUID();
+        const events = [{ type: 'message.user', messageId, text: prompt, scenario: 'chat' }];
+        const requestStart = requests;
+        const inbox = { unsent: new Map(), awaiting: new Map() };
+        const shellEnded = Promise.withResolvers();
+        let shellEndedDuringReply = false;
         const releaseFile = `release-${kind}`;
         const shellCommand =
           process.platform === 'win32'
@@ -451,25 +462,44 @@ test(
               arguments: JSON.stringify({ message: 'CHILD_FIXTURE' }),
             };
         childMayReply = kind === 'agent' ? child.promise : undefined;
-        const prompt = `start background ${kind} fixture`;
+        if (kind === 'shell') {
+          releaseRunningShell = async () => {
+            writeFileSync(join(taskCwd, releaseFile), 'ready');
+            await shellEnded.promise;
+            shellEndedDuringReply = true;
+          };
+        }
         try {
           assert.equal(
             await runCodexChat({
               runtime: { cwd: taskCwd, env, file: cli, args },
               message: prompt,
-              messageId: randomUUID(),
+              messageId,
+              inbox,
               choice: { approval: 'full-access' },
               signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]),
               bind: (id) => bindings.push(id),
               usage: () => {},
               approve: async () => false,
-              emit: (event) => events.push(event),
+              emit: (event) => {
+                events.push(event);
+                if (event.type === 'tool.result' && event.exitCode === 0) shellEnded.resolve();
+              },
               waiting: (background) => {
                 waiting.push(background);
                 if (!background) return;
                 if (cancel) controller.abort();
-                else if (shell) writeFileSync(join(taskCwd, releaseFile), 'ready');
-                else child.resolve();
+                else if (shell) {
+                  events.push({
+                    type: 'message.user',
+                    messageId: queuedId,
+                    text: 'QUEUED_FIXTURE',
+                    scenario: 'chat',
+                    queuedFollowUp: true,
+                  });
+                  inbox.unsent.set(queuedId, 'QUEUED_FIXTURE');
+                  inbox.flush();
+                } else child.resolve();
               },
             }),
             cancel ? 'cancelled' : 'completed',
@@ -477,22 +507,43 @@ test(
         } finally {
           child.resolve();
           childMayReply = undefined;
+          shellEnded.resolve();
+          releaseRunningShell = undefined;
         }
-        assert.deepEqual(waiting, cancel ? [true] : [true, false]);
+        assert.deepEqual(waiting, kind === 'shell' ? [true, false] : [true]);
         assert.equal(bindings.length, 1);
         const activity = events.filter(({ type }) => type === 'codex.activity');
         assert.ok(activity.some((event) => event[shell ? 'shells' : 'agents'] === 1));
-        if (cancel) {
-          assert.doesNotMatch(JSON.stringify(inputs.at(-1)), /desk_background_tasks/);
-          continue;
-        }
+        assert.equal(requests - requestStart, kind === 'shell' ? 3 : kind === 'agent' ? 3 : 2);
+        assert.doesNotMatch(
+          JSON.stringify(inputs.slice(requestStart)),
+          /desk_background_tasks|Background work from this conversation/,
+        );
+        if (cancel) continue;
         assert.deepEqual(activity.at(-1), { type: 'codex.activity', shells: 0, agents: 0 });
-        const context = JSON.stringify(inputs.at(-1));
-        assert.match(context, /desk_background_tasks/);
-        assert.match(context, shell ? /SHELL_RESULT_FIXTURE/ : /Agent .*completed/);
-        assert.ok(context.includes(prompt));
-        assert.equal(events.filter(({ type }) => type === 'message.delivery').length, 1);
-        assert.equal(events.filter(({ type }) => type === 'text.delta').length, 2);
+        assert.equal(
+          events.filter(({ type, status }) => type === 'message.delivery' && status === 'received')
+            .length,
+          shell ? 2 : 1,
+        );
+        assert.equal(events.filter(({ type }) => type === 'text.delta').length, shell ? 2 : 1);
+        if (shell) {
+          assert.equal(shellEndedDuringReply, true);
+          const timeline = transcript(
+            events.map((payload, index) => ({
+              payload,
+              runId: 'test-run',
+              sessionId: 'test-session',
+              sequence: index + 1,
+              createdAt: new Date(1000 + index).toISOString(),
+            })),
+          );
+          const tool = timeline.findIndex(({ kind, name }) => kind === 'tool' && name === 'Shell');
+          const queued = timeline.findIndex(({ id }) => id === queuedId);
+          assert.ok(tool > 0 && tool < queued);
+          assert.equal(timeline[tool].exitCode, 0);
+          assert.match(timeline[tool].output, /SHELL_RESULT_FIXTURE/);
+        }
       }
     } finally {
       server.closeAllConnections();
