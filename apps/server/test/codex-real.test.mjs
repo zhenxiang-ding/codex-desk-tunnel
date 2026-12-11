@@ -15,7 +15,7 @@ import { randomUUID } from 'node:crypto';
 import { WebSocket } from 'ws';
 // Set CODEX_CLI_TEST_BIN to the pinned CLI executable. All model traffic goes to the loopback fixture.
 test(
-  'official Codex CLI config, structured replies, steering, token usage and durable resume',
+  'official Codex CLI config, chat, steering, durable resume and background task continuation',
   { skip: !process.env.CODEX_CLI_TEST_BIN, timeout: 100000 },
   async (t) => {
     const cli = resolve(process.env.CODEX_CLI_TEST_BIN),
@@ -92,6 +92,8 @@ test(
     }
     let requests = 0;
     let beforeResponse;
+    let nextTool;
+    let childMayReply;
     const inputs = [];
     const server = createServer(async (req, res) => {
       const body = [];
@@ -102,10 +104,14 @@ test(
         return;
       }
       inputs.push(JSON.parse(Buffer.concat(body).toString()).input);
-      requests++;
+      const call = ++requests;
+      const tool = nextTool;
+      nextTool = undefined;
+      if (childMayReply && JSON.stringify(inputs.at(-1).at(-1)).includes('CHILD_FIXTURE'))
+        await childMayReply;
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       const response = {
-        id: 'resp_' + requests,
+        id: 'resp_' + call,
         object: 'response',
         model: 'gpt-test',
         created_at: 1,
@@ -113,7 +119,7 @@ test(
         output: [],
       };
       const item = {
-        id: 'msg_' + requests,
+        id: 'msg_' + call,
         type: 'message',
         role: 'assistant',
         content: [],
@@ -125,8 +131,24 @@ test(
       const before = beforeResponse;
       beforeResponse = undefined;
       await before?.();
+      if (tool) {
+        const item = {
+          type: 'function_call',
+          id: 'tool_' + call,
+          call_id: 'call_' + call,
+          status: 'completed',
+          ...tool,
+        };
+        out('response.output_item.added', { output_index: 0, item });
+        out('response.output_item.done', { output_index: 0, item });
+        out('response.completed', {
+          response: { ...response, status: 'completed', output: [item] },
+        });
+        res.end();
+        return;
+      }
       out('response.output_item.added', { output_index: 0, item });
-      const msg = 'structured response ' + requests;
+      const msg = 'structured response ' + call;
       out('response.output_text.delta', {
         output_index: 0,
         item_id: item.id,
@@ -402,6 +424,75 @@ test(
       } finally {
         socket.terminate();
         bridge.close();
+      }
+      for (const kind of ['shell', 'agent', 'cancelled-shell']) {
+        const shell = kind !== 'agent';
+        const cancel = kind === 'cancelled-shell';
+        const controller = new AbortController();
+        const child = Promise.withResolvers();
+        const taskCwd = join(root, kind);
+        mkdirSync(taskCwd);
+        const bindings = [];
+        const waiting = [];
+        const events = [];
+        const releaseFile = `release-${kind}`;
+        const shellCommand =
+          process.platform === 'win32'
+            ? `while (!(Test-Path '${releaseFile}')) { Start-Sleep -Milliseconds 100 }; Write-Output SHELL_RESULT_FIXTURE`
+            : `while [ ! -f ${releaseFile} ]; do sleep 0.1; done; printf SHELL_RESULT_FIXTURE`;
+        nextTool = shell
+          ? {
+              name: 'exec_command',
+              arguments: JSON.stringify({ cmd: shellCommand, yield_time_ms: 100 }),
+            }
+          : {
+              name: 'spawn_agent',
+              namespace: 'multi_agent_v1',
+              arguments: JSON.stringify({ message: 'CHILD_FIXTURE' }),
+            };
+        childMayReply = kind === 'agent' ? child.promise : undefined;
+        const prompt = `start background ${kind} fixture`;
+        try {
+          assert.equal(
+            await runCodexChat({
+              runtime: { cwd: taskCwd, env, file: cli, args },
+              message: prompt,
+              messageId: randomUUID(),
+              choice: { approval: 'full-access' },
+              signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]),
+              bind: (id) => bindings.push(id),
+              usage: () => {},
+              approve: async () => false,
+              emit: (event) => events.push(event),
+              waiting: (background) => {
+                waiting.push(background);
+                if (!background) return;
+                if (cancel) controller.abort();
+                else if (shell) writeFileSync(join(taskCwd, releaseFile), 'ready');
+                else child.resolve();
+              },
+            }),
+            cancel ? 'cancelled' : 'completed',
+          );
+        } finally {
+          child.resolve();
+          childMayReply = undefined;
+        }
+        assert.deepEqual(waiting, cancel ? [true] : [true, false]);
+        assert.equal(bindings.length, 1);
+        const activity = events.filter(({ type }) => type === 'codex.activity');
+        assert.ok(activity.some((event) => event[shell ? 'shells' : 'agents'] === 1));
+        if (cancel) {
+          assert.doesNotMatch(JSON.stringify(inputs.at(-1)), /desk_background_tasks/);
+          continue;
+        }
+        assert.deepEqual(activity.at(-1), { type: 'codex.activity', shells: 0, agents: 0 });
+        const context = JSON.stringify(inputs.at(-1));
+        assert.match(context, /desk_background_tasks/);
+        assert.match(context, shell ? /SHELL_RESULT_FIXTURE/ : /Agent .*completed/);
+        assert.ok(context.includes(prompt));
+        assert.equal(events.filter(({ type }) => type === 'message.delivery').length, 1);
+        assert.equal(events.filter(({ type }) => type === 'text.delta').length, 2);
       }
     } finally {
       server.closeAllConnections();

@@ -22,7 +22,12 @@ const commands = [
   { name: 'workflow-launch-exec', description: 'Execute a workflow handoff', argumentHint: '' },
 ];
 
-async function open(page: Page, codex = false, running = false, supportsSteer = true) {
+async function open(
+  page: Page,
+  codex = false,
+  running: boolean | 'background' = false,
+  supportsSteer = true,
+) {
   const now = new Date().toISOString();
   const connectionId = randomUUID();
   const session: Session = {
@@ -36,7 +41,13 @@ async function open(page: Page, codex = false, running = false, supportsSteer = 
     createdAt: now,
     updatedAt: now,
     activeRun: running
-      ? { id: randomUUID(), connectionId, status: 'running', surface: 'chat' }
+      ? {
+          id: randomUUID(),
+          connectionId,
+          status: 'running',
+          surface: 'chat',
+          waiting: running === 'background' ? 'background' : undefined,
+        }
       : null,
   };
   const sent: string[] = [];
@@ -67,7 +78,7 @@ async function open(page: Page, codex = false, running = false, supportsSteer = 
           session,
           mode: 'replace',
           firstSequence: 1,
-          lastSequence: 1,
+          lastSequence: running === 'background' ? 2 : 1,
           hasEarlier: false,
           events: [
             {
@@ -83,6 +94,17 @@ async function open(page: Page, codex = false, running = false, supportsSteer = 
                 commandDetails: commands,
               },
             },
+            ...(running === 'background'
+              ? [
+                  {
+                    sessionId: session.id,
+                    runId: session.activeRun!.id,
+                    sequence: ++sequence,
+                    createdAt: now,
+                    payload: { type: 'codex.activity', shells: 1, agents: 2 },
+                  },
+                ]
+              : []),
           ],
         });
       if (message.type.startsWith('codex.command.')) {
@@ -184,6 +206,19 @@ test('an older service keeps queueing available without advertising steering', a
   await box(page).fill('另一条后续消息');
   await page.getByRole('button', { name: '发送消息', exact: true }).click();
   await expect.poll(() => sent).toEqual(['后续消息', '另一条后续消息']);
+});
+
+test('Codex retains Shell and Agent badges while waiting and sends new input without steering', async ({
+  page,
+}) => {
+  const sent = await open(page, true, 'background');
+  const tasks = page.getByRole('status', { name: '运行中的任务' });
+  await expect(tasks).toContainText('1 Shell');
+  await expect(tasks).toContainText('2 Agents');
+  await expect(page.locator('.background-tasks')).toContainText('Codex');
+  await box(page).fill('后台任务还在跑时发送');
+  await box(page).press('Enter');
+  await expect.poll(() => sent).toEqual(['后台任务还在跑时发送']);
 });
 test('Codex goals can be reopened, resumed and cleared without opening or stopping a terminal', async ({
   page,

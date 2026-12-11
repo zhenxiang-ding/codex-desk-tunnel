@@ -1047,6 +1047,13 @@ export function createProxyServer(options: ServerOptions) {
         runtime,
         goalControls: run.controls,
         inbox: run.codexInbox,
+        waiting: (background) =>
+          emit(run, {
+            type: 'run.status',
+            status: 'running',
+            connectionId: run.connectionId,
+            ...(background ? { waiting: 'background' as const } : {}),
+          }),
         reportTurn: (id, partial, stats) => reportCodexTurn(run, id, partial, stats),
         choice: session.codex,
         skills,
@@ -2148,14 +2155,20 @@ export function createProxyServer(options: ServerOptions) {
       const active = runs.get(command.sessionId);
       if (!active || active.id !== command.steerRunId)
         throw new DomainError('run_inactive', '当前运行已结束，请重新发送。');
-      if (!peer || !active.controls.steer)
-        throw new DomainError('turn_unavailable', '当前轮次暂时无法接收即时补充。');
-      target(peer, session);
-      active.controls.steer(text, command.requestId);
-      peer.subscriptions.add(command.sessionId);
-      emit(active, { type: 'message.user', messageId: command.requestId, text, scenario });
-      emit(active, { type: 'message.delivery', messageId: command.requestId, status: 'submitted' });
-      return;
+      if (session.activeRun?.waiting !== 'background') {
+        if (!peer || !active.controls.steer)
+          throw new DomainError('turn_unavailable', '当前轮次暂时无法接收即时补充。');
+        target(peer, session);
+        active.controls.steer(text, command.requestId);
+        peer.subscriptions.add(command.sessionId);
+        emit(active, { type: 'message.user', messageId: command.requestId, text, scenario });
+        emit(active, {
+          type: 'message.delivery',
+          messageId: command.requestId,
+          status: 'submitted',
+        });
+        return;
+      }
     }
     if (session.activeRun) {
       const active = runs.get(command.sessionId);

@@ -829,6 +829,7 @@ export default function Conversation({
   history,
   connected,
   native,
+  codex,
   ownsRun,
   clock,
   progress,
@@ -859,6 +860,7 @@ export default function Conversation({
   history: HistoryState | undefined;
   connected: boolean;
   native: boolean;
+  codex?: boolean;
   ownsRun: boolean;
   busy: boolean;
   newSession: () => void;
@@ -1430,7 +1432,7 @@ export default function Conversation({
               <div className="background-tasks">
                 <div className="run-indicator" role="status">
                   <span className={`running-dot${connected ? ' breathing' : ''}`} />
-                  后台任务{tasks.length ? ` ${tasks.length} 个` : ''} · Claude
+                  后台任务{tasks.length ? ` ${tasks.length} 个` : ''} · {codex ? 'Codex' : 'Claude'}
                   已答完，任务结束后会接着处理
                   {!ownsRun && ' · 所在设备不在线'}
                 </div>

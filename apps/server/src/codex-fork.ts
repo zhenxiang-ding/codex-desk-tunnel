@@ -3,6 +3,7 @@ import { DomainError } from './errors.ts';
 
 export type ForkTurn = {
   id: string;
+  rootTurnId?: string | null;
   status: string;
   items: {
     type: string;
@@ -78,14 +79,19 @@ export function codexForkPoint(
   const opening = prompts.filter((prompt) => prompt.turn === turn && prompt.start !== undefined);
   const start = Math.min(...opening.map((prompt) => prompt.start!));
   let beforeSequence: number | undefined = start;
+  let lastTurn = turn;
   if (through) {
+    // Automatic background replies share the original root and have no corresponding Desk user message.
+    const root = turns[turn].rootTurnId ?? turns[turn].id;
+    const humanTurns = new Set(prompts.map((prompt) => prompt.turn));
+    while (turns[lastTurn + 1]?.rootTurnId === root && !humanTurns.has(lastTurn + 1)) lastTurn++;
     const last = Math.max(...opening.map((prompt) => prompt.start!));
     const next = prompts
       .filter(
         (prompt) =>
           prompt.start !== undefined &&
           prompt.start > last &&
-          (prompt.runId !== point.runId || (prompt.turn !== undefined && prompt.turn > turn)),
+          (prompt.runId !== point.runId || (prompt.turn !== undefined && prompt.turn > lastTurn)),
       )
       .reduce<(typeof prompts)[number] | undefined>(
         (earliest, prompt) => (!earliest || prompt.start! < earliest.start! ? prompt : earliest),
@@ -101,12 +107,13 @@ export function codexForkPoint(
           payload.activity === 'idle',
       );
     const report =
-      turns[turn + 1] &&
-      next?.turn !== turn + 1 &&
+      turns[lastTurn + 1] &&
+      next?.turn !== lastTurn + 1 &&
       !idle &&
-      events.find(
+      events.findLast(
         ({ sequence, runId, payload }) =>
           sequence > last &&
+          sequence < (next?.start ?? Infinity) &&
           runId === point.runId &&
           payload.type === 'turn.stats' &&
           opening.some((prompt) => prompt.id === payload.messageId),
@@ -116,7 +123,7 @@ export function codexForkPoint(
       idle ? idle.sequence + 1 : Infinity,
       report ? report.sequence + 1 : Infinity,
     );
-    if (!Number.isFinite(boundary) && turns[turn + 1])
+    if (!Number.isFinite(boundary) && turns[lastTurn + 1])
       throw new DomainError('fork_point', '无法确认这一轮在本地历史中的结束位置。');
     beforeSequence = Number.isFinite(boundary) ? boundary : undefined;
   }
@@ -128,12 +135,12 @@ export function codexForkPoint(
         (prompt) =>
           (prompt.queued &&
             (prompt.start === undefined || prompt.start >= (beforeSequence ?? Infinity))) ||
-          (prompt.turn !== undefined && (through ? prompt.turn > turn : prompt.turn >= turn)),
+          (prompt.turn !== undefined && (through ? prompt.turn > lastTurn : prompt.turn >= turn)),
       )
       .map((prompt) => prompt.id),
   );
   return {
-    boundary: through ? { lastTurnId: turns[turn].id } : { beforeTurnId: turns[turn].id },
+    boundary: through ? { lastTurnId: turns[lastTurn].id } : { beforeTurnId: turns[turn].id },
     beforeSequence,
     excludedMessages,
   };

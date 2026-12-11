@@ -32,6 +32,7 @@ export interface CodexItem {
   failure?: unknown;
   durationMs?: number;
   agentPath?: string;
+  agentThreadId?: string;
   kind?: string;
   fragments?: unknown;
 }
@@ -81,8 +82,22 @@ export class CodexItems {
         else if (status) agents.delete(threadId);
       }
     }
-    if (before[0] !== shells.size || before[1] !== agents.size)
-      this.emit({ type: 'codex.activity', shells: shells.size, agents: agents.size });
+    if (item.type === 'subAgentActivity' && item.agentThreadId) {
+      if (item.kind === 'started') agents.add(item.agentThreadId);
+      else if (item.kind === 'completed' || item.kind === 'interrupted')
+        agents.delete(item.agentThreadId);
+    }
+    if (before[0] !== shells.size || before[1] !== agents.size) this.publishActivity();
+  }
+  endAgent(threadId: string) {
+    if (this.activity.agents.delete(threadId)) this.publishActivity();
+  }
+  private publishActivity() {
+    this.emit({
+      type: 'codex.activity',
+      shells: this.activity.shells.size,
+      agents: this.activity.agents.size,
+    });
   }
   delta(id: string, type: 'text.delta' | 'thinking.delta', value: string) {
     if (!value) return;

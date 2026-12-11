@@ -1265,7 +1265,12 @@ export function App({
     const sessionId = selected.id;
     const run = selected.activeRun;
     const steerRunId =
-      codexMode && state.codexSteer && run && run.surface !== 'terminal' && !run.codexCommand
+      codexMode &&
+      state.codexSteer &&
+      run &&
+      run.waiting !== 'background' &&
+      run.surface !== 'terminal' &&
+      !run.codexCommand
         ? run.id
         : undefined;
     setSlashOpen(false);
@@ -2135,6 +2140,7 @@ export function App({
               history={history}
               connected={connected}
               native={nativeMode}
+              codex={codexMode}
               ownsRun={ownsRun}
               clock={clock}
               progress={selected ? state.progress[selected.id] : undefined}

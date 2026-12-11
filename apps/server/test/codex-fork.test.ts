@@ -74,3 +74,25 @@ test('legacy terminal history uses the echo, but rejects ambiguous matches', () 
     { code: 'fork_point' },
   );
 });
+
+test('a historical fork includes the native background reply linked to its selected turn', () => {
+  const transcript = events(
+    user('opening'),
+    { type: 'text.delta', messageId: 'initial-reply', text: 'Background task started' },
+    { type: 'text.delta', messageId: 'analysis', text: 'The task completed' },
+    user('human-follow-up', true),
+    { type: 'message.delivery', messageId: 'human-follow-up', status: 'received' },
+  );
+  const cut = codexForkPoint(
+    transcript,
+    [
+      turn('first', 'opening'),
+      { ...turn('background-reply'), rootTurnId: 'first' },
+      turn('next', 'human-follow-up'),
+    ],
+    'opening',
+    true,
+  );
+  assert.deepEqual(cut.boundary, { lastTurnId: 'background-reply' });
+  assert.equal(cut.beforeSequence, 5);
+});

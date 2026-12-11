@@ -99,7 +99,11 @@ export function codexTerminalEvents(
       model = frame.result.model;
       return;
     }
-    if (!thread || p?.threadId !== thread) return;
+    if (!thread || p?.threadId !== thread) {
+      if (p?.threadId && (frame.method === 'turn/completed' || frame.method === 'thread/closed'))
+        items.endAgent(p.threadId);
+      return;
+    }
     if (bound !== thread && ['turn/started', 'thread/goal/updated'].includes(frame.method)) {
       bind(thread);
       bound = thread;
