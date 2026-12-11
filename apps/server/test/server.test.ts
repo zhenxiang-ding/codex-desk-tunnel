@@ -115,7 +115,7 @@ async function fixture(t: TestContext, stepMs = 2, graceMs?: number, codex = fal
   return { directory, server, url, clients, connect, create };
 }
 
-test('Codex owns follow-up turns on one app-server across reconnects and duplicate submission', async (t) => {
+test('Codex steers the active turn and queues follow-ups on one app-server across reconnects', async (t) => {
   // Only the SSH door and Codex executable are stand-ins. Use real WebSockets, persistence and turn RPCs.
   t.mock.method(Door.prototype, 'start', async function (this: Door) {
     this.ssh = { configPath: join(this.directory, 'test-config') };
@@ -129,7 +129,7 @@ test('Codex owns follow-up turns on one app-server across reconnects and duplica
     const note = (method, params) => send({method, params:{threadId:thread,...params}});
     function start(params) {
       const text = params.input[0].text;
-      turn = {id:params.clientUserMessageId,status:'completed'};
+      turn = {id:'codex-' + params.clientUserMessageId,status:'completed'};
       fs.appendFileSync('order', text + '\\n');
       note('turn/started', {turn});
       note('item/started', {item:{type:'userMessage',clientId:params.clientUserMessageId}});
@@ -147,8 +147,19 @@ test('Codex owns follow-up turns on one app-server across reconnects and duplica
       if (id == null) return;
       if (method === 'turn/start') {
         fs.appendFileSync('starts', 'start\\n');
-        send({id,result:{turn:{id:params.clientUserMessageId}}});
+        send({id,result:{turn:{id:'codex-' + params.clientUserMessageId}}});
         start(params);
+      } else if (method === 'turn/steer') {
+        const text = params.input[0].text;
+        if (params.threadId !== thread || !turn || turn.id !== params.expectedTurnId ||
+            !params.clientUserMessageId || text === 'refused') {
+          send({id,error:{code:-32600,message:'turn cannot be steered'}});
+          return;
+        }
+        fs.appendFileSync('order', 'steer:' + text + '\\n');
+        if (text === 'no-receipt') return;
+        send({id,result:{turnId:turn.id}});
+        note('item/started',{turnId:turn.id,item:{type:'userMessage',clientId:params.clientUserMessageId}});
       } else if (method === 'thread/queue/add') {
         queue.push(params);
         send({id,result:{queuedSubmission:{id:params.clientUserMessageId}}});
@@ -177,18 +188,41 @@ test('Codex owns follow-up turns on one app-server across reconnects and duplica
   const f = await fixture(t, 2, 10000, true);
   let client = await f.connect();
   const sessionId = await f.create(client);
-  const send = (text: string, requestId = randomUUID()) => {
-    client.send({ type: 'message.send', sessionId, text, requestId });
+  const send = (text: string, requestId = randomUUID(), steerRunId?: string) => {
+    client.send({ type: 'message.send', sessionId, text, requestId, steerRunId });
     return client.wait((m) => m.type === 'response' && m.requestId === requestId && m.ok);
   };
-  await send('first');
+  const receipt = (messageId: string, status: string) =>
+    client.wait(
+      (m) =>
+        m.type === 'session.event' &&
+        m.event.payload.type === 'message.delivery' &&
+        m.event.payload.messageId === messageId &&
+        m.event.payload.status === status,
+    );
+  const first = randomUUID();
+  await send('first', first);
   const second = randomUUID();
   await send('second', second);
   await send('third');
+  await receipt(first, 'received');
+  const firstRun = f.server.store.get(sessionId).session.activeRun!.id;
+  const immediate = randomUUID();
+  await send('immediate', immediate, firstRun);
+  await receipt(immediate, 'received');
+  const refused = randomUUID();
+  await send('refused', refused, firstRun);
+  await receipt(refused, 'not_sent');
+  const unconfirmed = randomUUID();
+  await send('no-receipt', unconfirmed, firstRun);
+  await receipt(unconfirmed, 'submitted');
+  const cwd = join(f.directory, 'codex', sessionId);
+  const order = () => readFileSync(join(cwd, 'order'), 'utf8').trim().split('\n');
+  assert.deepEqual(order().slice(0, 2), ['first', 'steer:immediate']);
   client.socket.terminate();
   client = await f.connect();
   await send('second', second);
-  const cwd = join(f.directory, 'codex', sessionId);
+  await send('immediate', immediate, firstRun);
   writeFileSync(join(cwd, 'release-first'), '');
   await client.request({ type: 'session.subscribe', sessionId });
   const waitDone = async () => {
@@ -197,19 +231,32 @@ test('Codex owns follow-up turns on one app-server across reconnects and duplica
     assert.equal(f.server.store.get(sessionId).session.activeRun, null);
   };
   await waitDone();
-  const order = () => readFileSync(join(cwd, 'order'), 'utf8').trim().split('\n');
-  assert.deepEqual(order(), ['first', 'second', 'third']);
+  assert.deepEqual(order(), ['first', 'steer:immediate', 'steer:no-receipt', 'second', 'third']);
   assert.equal(readFileSync(join(cwd, 'starts'), 'utf8').trim(), 'start');
+  const history = () =>
+    f.server.store.history(sessionId, randomUUID()).events.map((e) => e.payload);
+  assert.deepEqual(
+    history()
+      .filter((p) => p.type === 'message.delivery' && p.messageId === unconfirmed)
+      .map((p) => p.type === 'message.delivery' && p.status),
+    ['submitted', 'unconfirmed'],
+  );
+  assert.ok(
+    history().some(
+      (p) => p.type === 'message.user' && p.messageId === immediate && !p.queuedFollowUp,
+    ),
+  );
   await send('hold');
+  const stale = await client.request({
+    type: 'message.send',
+    sessionId,
+    text: 'stale steer',
+    steerRunId: firstRun,
+  });
+  assert.ok(stale.type === 'response' && !stale.ok && stale.code === 'run_inactive');
   const never = randomUUID();
   await send('never', never);
-  await client.wait(
-    (m) =>
-      m.type === 'session.event' &&
-      m.event.payload.type === 'message.delivery' &&
-      m.event.payload.messageId === never &&
-      m.event.payload.status === 'queued',
-  );
+  await receipt(never, 'queued');
   const runId = f.server.store.get(sessionId).session.activeRun!.id;
   await client.request({ type: 'run.cancel', sessionId, runId });
   await waitDone();

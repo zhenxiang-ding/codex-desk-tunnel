@@ -2,6 +2,7 @@ import { CodexItems, type CodexItem } from './codex-items.ts';
 import { configuredPermissions, memoryPreference } from './codex-account.ts';
 import { codexTitle, readCodexCompaction, titlePrompt } from './codex-session-info.ts';
 import { CodexRequestTimings, spawnTimedCodex } from './codex-request-timing.ts';
+import { DomainError } from './errors.ts';
 import { createInterface } from 'node:readline';
 import {
   codexTokensSchema,
@@ -45,6 +46,7 @@ interface Chat {
   approve: (id: string, reason: string) => Promise<boolean>;
   goalControls?: {
     goal?: (action: GoalAction, messageId: string) => void;
+    steer?: (text: string, messageId: string) => void;
   };
   inbox?: CodexInbox;
   reportTurn?: (messageId: string, partial: boolean, compactStats?: TurnStats) => void;
@@ -119,13 +121,44 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
       method,
       messageId,
       timer: setTimeout(
-        () => abortWith(new Error('Codex CLI 没有响应 ' + method)),
+        () => {
+          if (method === 'turn/steer' && messageId) {
+            pending.delete(id);
+            emit({ type: 'message.delivery', messageId, status: 'unconfirmed' });
+          } else abortWith(new Error('Codex CLI 没有响应 ' + method));
+        },
         method === 'thread/sample' ? 12000 : 30000,
       ),
     });
     write({ id, method, params });
     return id;
   };
+  if (chat.goalControls)
+    chat.goalControls.steer = (text, messageId) => {
+      if (
+        !thread ||
+        !turn ||
+        (chat.compact && promptId === chat.messageId) ||
+        signal.aborted ||
+        !child.stdin.writable
+      )
+        throw new DomainError(
+          'turn_unavailable',
+          '当前轮次暂时无法接收即时补充，可以使用发送箭头排队。',
+        );
+      if ([...pending.values()].filter((p) => p.method === 'turn/steer').length >= 32)
+        throw new DomainError('input_busy', '已有较多即时补充等待确认，请稍后发送。');
+      request(
+        'turn/steer',
+        {
+          threadId: thread,
+          expectedTurnId: turn,
+          clientUserMessageId: messageId,
+          input: [{ type: 'text', text }],
+        },
+        messageId,
+      );
+    };
   const goalRequests = new Map<number, { action: GoalAction; messageId: string }>();
   const hasInput = () => !!(inbox?.unsent.size || inbox?.awaiting.size);
   let skills: { name: string; path: string; enabled: boolean }[] | undefined;
@@ -280,6 +313,19 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
         if (!sent) continue;
         clearTimeout(sent.timer);
         pending.delete(frame.id);
+        if (sent.method === 'turn/steer') {
+          emit({
+            type: 'message.delivery',
+            messageId: sent.messageId!,
+            status: frame.error ? 'not_sent' : 'received',
+          });
+          if (frame.error && !signal.aborted)
+            emit({
+              type: 'native.notice',
+              text: '即时补充未送达：' + print(frame.error.message).slice(0, 600),
+            });
+          continue;
+        }
         if (sent.method === 'thread/queue/add' || sent.method === 'thread/queue/delete') {
           const messageId = sent.messageId!;
           if (sent.method === 'thread/queue/add' && !frame.error) {
@@ -603,13 +649,20 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
     if (completed && !hasInput() && !failure) return 'completed';
     throw failure ?? new Error('Codex 在本轮完成前断开了连接。');
   } finally {
-    if (chat.goalControls) delete chat.goalControls.goal;
+    if (chat.goalControls) {
+      delete chat.goalControls.goal;
+      delete chat.goalControls.steer;
+    }
     if (inbox) delete inbox.flush;
     for (const messageId of inbox?.awaiting.keys() ?? [])
       emit({ type: 'message.delivery', messageId, status: 'unconfirmed' });
     signal.removeEventListener('abort', stop);
     clearTimeout(stopTimer);
-    for (const sent of pending.values()) clearTimeout(sent.timer);
+    for (const sent of pending.values()) {
+      clearTimeout(sent.timer);
+      if (sent.method === 'turn/steer' && sent.messageId)
+        emit({ type: 'message.delivery', messageId: sent.messageId, status: 'unconfirmed' });
+    }
     lines.close();
     child.stdin.end();
     child.kill();

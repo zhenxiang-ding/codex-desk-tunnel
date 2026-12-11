@@ -73,7 +73,7 @@ export const codexArticles: Article[] = [
     lead: '消息、命令、输出和审批都在同一条对话里。',
     blocks: [
       p(
-        'Enter 发送，Shift+Enter 换行。运行中也可以发送，Codex 完成当前轮次后会接着处理。点加号可添加项目设备上的文件路径。',
+        'Enter 发送，Shift+Enter 换行。运行中按 Enter 排队，点击「即时补充」或按 Ctrl+Enter（macOS 为 ⌘+Enter）将消息送入当前轮次。点加号可添加项目设备上的文件路径。',
       ),
       p(
         '展开工具记录可查看命令和结果。点停止可以中断本轮；再次打开同一会话，下一条消息继续使用该线程。',

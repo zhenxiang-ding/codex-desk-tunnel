@@ -1307,6 +1307,7 @@ export const serverMessageSchema = z.discriminatedUnion('type', [
     connectionId: id,
     adapter: z.enum(['simulation', 'claude-code']),
     accountProvider: z.literal('codex').optional(),
+    codexSteer: z.literal(true).optional(),
     model: z.string().optional(),
     // The service's own release version, and where it stands against the published releases if it follows them.
     version: versionSchema,

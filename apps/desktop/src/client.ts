@@ -166,6 +166,7 @@ export type ClientState = {
   error: string | null;
   adapter: 'simulation' | 'claude-code';
   accountProvider?: 'codex';
+  codexSteer?: true;
   // The Windows installer version the service offers, if any.
   release: string | null;
   // The service's version and where it stands against the published releases, if it follows them.
@@ -546,6 +547,7 @@ export class ProxyClient {
           error: null,
           adapter: message.adapter,
           accountProvider: message.accountProvider,
+          codexSteer: message.codexSteer,
           release: message.client?.version ?? null,
           service: message.version,
           update: message.update ?? null,
@@ -804,6 +806,7 @@ export class ProxyClient {
       setupToken: null,
       account: null,
       accountProvider: undefined,
+      codexSteer: undefined,
     });
   }
   private rejectPending() {

@@ -1203,12 +1203,12 @@ export function App({
       show(response.sessionId);
     });
   }
-  async function send(text = draft) {
+  async function send(text = draft, steerRunId?: string) {
     if (!selected || !text.trim() || inputDisabled) return;
     const sessionId = selected.id;
     setSlashOpen(false);
     await act(async () => {
-      await client.request({ type: 'message.send', sessionId, text, scenario });
+      await client.request({ type: 'message.send', sessionId, text, scenario, steerRunId });
       setDraft(sessionId, '');
     });
   }
@@ -2317,6 +2317,13 @@ export function App({
                 send={(text) => {
                   void send(text);
                 }}
+                steer={
+                  state.codexSteer && selected.activeRun
+                    ? (runId) => {
+                        void send(draft, runId);
+                      }
+                    : undefined
+                }
                 resume={stopped && !inputDisabled ? resume : undefined}
                 compact={() => {
                   void compact();

@@ -1,6 +1,6 @@
 # Codex Desk Tunnel
 
-当前正式版本为 **v0.1.26**。客户端或服务端有新版时，左下角会显示蓝色更新按钮。手动检查请打开「设置 → 关于与更新」，服务重启后沿用原来的连接和会话。
+当前正式版本为 **v0.1.27**。客户端或服务端有新版时，左下角会显示蓝色更新按钮。手动检查请打开「设置 → 关于与更新」，服务重启后沿用原来的连接和会话。
 
 Codex CLI 在 Ubuntu VPS 上运行，通过 SSH 读写你选定的 Windows 项目。Windows 主动连接 VPS，项目文件留在本机。普通会话默认建在当前用户的“文档\Codex Desk Tunnel”。“常规”可调整 Codex 审批，“上下文与缓存”可配置空闲压缩，“全局说明”可编辑 VPS 的用户级 AGENTS.md。调用日志按标准短上下文 API 价格估算等价费用，计时取自 VPS 观察到的流式回复。[OpenAI 价格表](https://developers.openai.com/api/docs/pricing)
 
@@ -34,7 +34,7 @@ sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/zhenxiang-ding/code
 
 ### 用桌面客户端连接
 
-1. 下载并运行 [Codex Desk Tunnel Windows x64 安装包（.exe）](https://github.com/zhenxiang-ding/codex-desk-tunnel/releases/download/v0.1.26/Codex-Desk-Tunnel-Setup-0.1.26-x64.exe)，自带 OpenSSH、PowerShell 和 `cxdt`。
+1. 下载并运行 [Codex Desk Tunnel Windows x64 安装包（.exe）](https://github.com/zhenxiang-ding/codex-desk-tunnel/releases/download/v0.1.27/Codex-Desk-Tunnel-Setup-0.1.27-x64.exe)，自带 OpenSSH、PowerShell 和 `cxdt`。
 2. 添加服务，粘贴 VPS 显示的服务地址和服务凭据。选了自签证书时，也填入对应的证书指纹。
 3. 打开 **设置 → Codex CLI → 账号与额度**。若尚未登录，点 **用设备码登录 Codex**，在本机浏览器打开 OpenAI 授权页，输入桌面端显示的一次性设备码。浏览器确认后，客户端会自动读取 VPS 的账号状态。[OpenAI 无浏览器设备登录说明](https://developers.openai.com/codex/auth/#login-on-headless-devices)
 4. 添加 Windows 项目文件夹，创建或选择该项目的会话。在底部输入框直接发送“请通过 SSH 列出当前 Windows 项目的顶层文件，并报告项目路径”。桌面消息列表会显示 Codex 的回复、命令、工具结果和审批请求。关闭窗口后再打开同一会话可查看记录，下一轮继续同一个 Codex 线程。
@@ -54,7 +54,7 @@ cxdt
 
 登录时选刚才保存的 VPS 服务，按提示输入服务凭据。如果从 PowerShell 进入项目，第一行用 `Set-Location E:\Codex_default`。
 
-只用命令行时，从发布页下载 [Windows x64 终端客户端 ZIP](https://github.com/zhenxiang-ding/codex-desk-tunnel/releases/download/v0.1.26/cxdt-0.1.26-windows-x64.zip)，解压后在 `cxdt` 目录打开 PowerShell 并运行：
+只用命令行时，从发布页下载 [Windows x64 终端客户端 ZIP](https://github.com/zhenxiang-ding/codex-desk-tunnel/releases/download/v0.1.27/cxdt-0.1.27-windows-x64.zip)，解压后在 `cxdt` 目录打开 PowerShell 并运行：
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
@@ -166,7 +166,7 @@ npm.cmd run desktop
 ## 日常使用
 
 - **查看服务**：在 VPS 运行 `sudo codex-desk-tunnel status`。需要重新查看客户端连接信息时运行 `sudo codex-desk-tunnel summary`。
-- **升级服务端**：点击登录页的 **连接** 时，客户端会与服务端核对协议版本。已连接时打开 **设置 → 关于与更新 → 检查更新**，发现新版后点 **升级服务端到…**。v0.1.26 客户端可直接连接 v0.1.3 至 v0.1.9 服务，在登录后更新。更早的服务因协议版本拒绝登录时，登录页显示 **升级服务端**。确认后等待服务重启，再使用原连接登录。提示需要更新容器镜像时，在 VPS 执行第 1 节的一键安装命令。
+- **升级服务端**：点击登录页的 **连接** 时，客户端会与服务端核对协议版本。已连接时打开 **设置 → 关于与更新 → 检查更新**，发现新版后点 **升级服务端到…**。v0.1.27 客户端可直接连接 v0.1.3 至 v0.1.9 服务，在登录后更新。更早的服务因协议版本拒绝登录时，登录页显示 **升级服务端**。确认后等待服务重启，再使用原连接登录。提示需要更新容器镜像时，在 VPS 执行第 1 节的一键安装命令。
 
 若登录页提示「此服务已关闭 GitHub 发布更新检查」，在当前任务结束后，于 **VPS 宿主机**运行下方命令。它会显示部署名称和宿主机端口，读取容器配置，并向运行中的服务核实更新状态。旧配置关闭更新时会写入本仓库地址；配置已启用而进程仍报告关闭时，会重启该服务并再次验证。确认启用后，回到登录页点 **连接**，根据提示升级。
 

@@ -1,6 +1,16 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { ArrowUp, Folder, Play, Plus, RefreshCw, Shrink, Square, SquareSlash } from 'lucide-react';
+import {
+  ArrowUp,
+  Folder,
+  Play,
+  Plus,
+  RefreshCw,
+  SendHorizontal,
+  Shrink,
+  Square,
+  SquareSlash,
+} from 'lucide-react';
 import { describeCodexGoal, isWindowsPath, skillMention } from '@cc-desk-tunnel/protocol';
 import type {
   AccountQuota,
@@ -64,6 +74,7 @@ export default function Composer({
   quota,
   openAccount,
   send,
+  steer,
   resume,
   compact,
   refresh,
@@ -116,6 +127,7 @@ export default function Composer({
   openAccount: () => void;
   // Sends the draft, or the text given instead of it.
   send: (text?: string) => void;
+  steer?: (runId: string) => void;
   // Present when the session's last turn was stopped or cut off: takes it up again without a message.
   resume?: () => void;
   compact: () => void;
@@ -432,8 +444,18 @@ export default function Composer({
     setDraft('');
     return true;
   }
-  const followUp =
-    codex && !!session.activeRun && session.activeRun.surface !== 'terminal' && !inputDisabled;
+  const runningChat = codex && !!session.activeRun && session.activeRun.surface !== 'terminal';
+  const followUp = runningChat && !inputDisabled;
+  const steerRunId =
+    runningChat && steer && !commandRun && !session.activeRun?.codexCommand
+      ? session.activeRun?.id
+      : undefined;
+  const steerKeys = /Mac/i.test(navigator.platform) ? '⌘+Enter' : 'Ctrl+Enter';
+  const sendLabel = runningChat && !session.activeRun?.codexCommand ? '排队发送' : '发送消息';
+  const steerDisabled = inputDisabled || !draft.trim() || tooLong || !!parseCodexCommand(draft);
+  function steerDraft() {
+    if (steerRunId && !steerDisabled) steer?.(steerRunId);
+  }
   function submit() {
     if (commandRun && !tooLong) {
       if (dispatchCommand(draft)) return;
@@ -741,11 +763,14 @@ export default function Composer({
               return;
             }
             if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+              const steering =
+                followUp && !session.activeRun?.codexCommand && (event.ctrlKey || event.metaKey);
               // A touch keyboard has no Shift+Enter: there Enter starts a new line and the send button sends.
-              if (!menuShown && matchMedia('(pointer: coarse)').matches) return;
+              if (!steering && !menuShown && matchMedia('(pointer: coarse)').matches) return;
               event.preventDefault();
               if (!menuShown) {
-                submit();
+                if (steering) steerDraft();
+                else submit();
               } else if (!shownItems[at].disabled) shownItems[at].run();
             }
           }}
@@ -826,6 +851,15 @@ export default function Composer({
                 <Square />
               </IconButton>
             )}
+          {steerRunId && (
+            <IconButton
+              title={`即时补充（${steerKeys}）`}
+              disabled={steerDisabled}
+              onClick={steerDraft}
+            >
+              <SendHorizontal />
+            </IconButton>
+          )}
           {resume && !draft.trim() ? (
             <IconButton title="接着上一轮继续" className="send-button" onClick={resume}>
               <Play />
@@ -835,8 +869,8 @@ export default function Composer({
               <button
                 type="submit"
                 className="icon-button send-button"
-                aria-label="发送消息"
-                title={tooLong ? `消息超过 ${messageLimit} 字，删减后再发送` : '发送消息'}
+                aria-label={sendLabel}
+                title={tooLong ? `消息超过 ${messageLimit} 字，删减后再发送` : sendLabel}
                 disabled={
                   !draft.trim() ||
                   tooLong ||

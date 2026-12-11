@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 // Set CODEX_CLI_TEST_BIN to the pinned CLI executable. All model traffic goes to the loopback fixture.
 test(
-  'official Codex CLI config, structured replies, token usage and durable resume',
+  'official Codex CLI config, structured replies, steering, token usage and durable resume',
   { skip: !process.env.CODEX_CLI_TEST_BIN, timeout: 100000 },
   async (t) => {
     const cli = resolve(process.env.CODEX_CLI_TEST_BIN),
@@ -82,14 +82,17 @@ test(
       acc.stop();
     }
     let requests = 0;
+    let beforeResponse;
+    const inputs = [];
     const server = createServer(async (req, res) => {
-      for await (const chunk of req) {
-      }
+      const body = [];
+      for await (const chunk of req) body.push(chunk);
       if (!req.url.endsWith('/responses')) {
         res.writeHead(404);
         res.end();
         return;
       }
+      inputs.push(JSON.parse(Buffer.concat(body).toString()).input);
       requests++;
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       const response = {
@@ -110,6 +113,9 @@ test(
       const out = (type, data) =>
         res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...data }) + '\n\n');
       out('response.created', { response });
+      const before = beforeResponse;
+      beforeResponse = undefined;
+      await before?.();
       out('response.output_item.added', { output_index: 0, item });
       const msg = 'structured response ' + requests;
       out('response.output_text.delta', {
@@ -141,6 +147,8 @@ test(
     try {
       const args = [
         '--no-daemon',
+        '-c',
+        'features.memories=false',
         '-c',
         'model_provider="fixture"',
         '-c',
@@ -180,6 +188,37 @@ test(
         );
       }
       assert.ok(usage?.totalTokens > 0);
+      const controls = {};
+      const steerId = randomUUID();
+      const steeringText = 'include the steering fixture marker';
+      const reports = [];
+      const { promise: acknowledged, resolve: acknowledge } = Promise.withResolvers();
+      beforeResponse = () => {
+        controls.steer(steeringText, steerId);
+        return acknowledged;
+      };
+      assert.equal(
+        await runCodexChat({
+          runtime: { cwd, env, file: cli, args },
+          thread,
+          message: 'begin a steerable turn',
+          messageId: randomUUID(),
+          goalControls: controls,
+          signal: AbortSignal.timeout(10000),
+          bind: (id) => assert.equal(id, thread),
+          usage: () => {},
+          approve: async () => false,
+          emit: (event) => {
+            if (event.type === 'message.delivery' && event.messageId === steerId)
+              acknowledge(event.status);
+          },
+          reportTurn: (messageId) => reports.push(messageId),
+        }),
+        'completed',
+      );
+      assert.equal(await acknowledged, 'received');
+      assert.ok(inputs.slice(2).some((input) => JSON.stringify(input).includes(steeringText)));
+      assert.equal(reports.length, 1);
       const compactEvents = [];
       const compacted = await runCodexChat({
         runtime: { cwd, env, file: cli, args },

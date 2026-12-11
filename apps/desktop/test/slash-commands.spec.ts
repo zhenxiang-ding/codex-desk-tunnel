@@ -22,7 +22,7 @@ const commands = [
   { name: 'workflow-launch-exec', description: 'Execute a workflow handoff', argumentHint: '' },
 ];
 
-async function open(page: Page, codex = false, running = false) {
+async function open(page: Page, codex = false, running = false, supportsSteer = true) {
   const now = new Date().toISOString();
   const connectionId = randomUUID();
   const session: Session = {
@@ -52,6 +52,7 @@ async function open(page: Page, codex = false, running = false) {
           protocolVersion: PROTOCOL_VERSION,
           version: running ? '0.1.19' : codex ? '0.1.16' : '0.0.1',
           ...(codex && { accountProvider: 'codex' }),
+          ...(codex && supportsSteer && { codexSteer: true }),
           connectionId,
           adapter: 'claude-code',
           projects: [],
@@ -100,8 +101,11 @@ async function open(page: Page, codex = false, running = false) {
           });
       }
       if (message.type === 'message.send') {
-        sent.push(message.text);
-        if (codex) {
+        if (message.steerRunId) {
+          expect(message.steerRunId).toBe(session.activeRun?.id);
+          sent.push('steer:' + message.text);
+        } else sent.push(message.text);
+        if (codex && message.text.startsWith('/goal')) {
           const goal =
             message.text === '/goal clear'
               ? null
@@ -147,21 +151,43 @@ async function open(page: Page, codex = false, running = false) {
 }
 
 const box = (page: Page) => page.getByRole('textbox', { name: '消息' });
-test('running chats keep the normal send arrow and Enter sends through the same entry point', async ({
+test('running chats queue with Enter and the arrow, and steer with the button and modifier keys', async ({
   page,
 }) => {
   const sent = await open(page, true, true);
   const input = box(page);
-  const arrow = page.getByRole('button', { name: '发送消息', exact: true });
+  const arrow = page.getByRole('button', { name: '排队发送', exact: true });
+  const steer = page.getByRole('button', { name: /^即时补充/ });
   await expect(arrow).toBeDisabled();
+  await expect(steer).toBeDisabled();
   await input.fill('第一条');
   await expect(arrow).toBeEnabled();
   await input.press('Enter');
   await expect(arrow).toBeDisabled();
   await input.fill('第二条');
   await arrow.click();
-  await expect(arrow).toBeDisabled();
-  expect(sent).toEqual(['第一条', '第二条']);
+  await expect(input).toHaveValue('');
+  await input.fill('第三条');
+  await steer.click();
+  await expect(input).toHaveValue('');
+  await input.fill('第四条');
+  await input.press('Control+Enter');
+  await expect(input).toHaveValue('');
+  await input.fill('第五条');
+  await input.press('Meta+Enter');
+  await expect(input).toHaveValue('');
+  expect(sent).toEqual(['第一条', '第二条', 'steer:第三条', 'steer:第四条', 'steer:第五条']);
+});
+
+test('an older service keeps queueing available without advertising steering', async ({ page }) => {
+  const sent = await open(page, true, true, false);
+  await expect(page.getByRole('button', { name: /^即时补充/ })).toHaveCount(0);
+  await box(page).fill('后续消息');
+  await box(page).press('Control+Enter');
+  await expect(box(page)).toHaveValue('后续消息');
+  await expect.poll(() => sent).toEqual([]);
+  await box(page).press('Enter');
+  await expect.poll(() => sent).toEqual(['后续消息']);
 });
 test('Codex goals can be reopened, resumed and cleared without opening or stopping a terminal', async ({
   page,

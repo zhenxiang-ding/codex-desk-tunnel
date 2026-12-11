@@ -198,6 +198,7 @@ export type Run = {
   codexInbox?: CodexInbox;
   controls: {
     goal?: (action: GoalAction, messageId: string) => void;
+    steer?: (text: string, messageId: string) => void;
     refresh?: (asked?: boolean) => Promise<void>;
     stopTask?: (taskId: string) => Promise<void>;
     backgroundTask?: (toolId: string) => Promise<boolean>;
@@ -1870,13 +1871,19 @@ export function createProxyServer(options: ServerOptions) {
         throw new DomainError('request_conflict', '请求 ID 已被其他内容使用。');
       return;
     }
-    // 0.1.19 clients may address a specific run. Never redirect an expired send to a new turn.
-    if (
-      command.type === 'message.send' &&
-      command.steerRunId &&
-      session.activeRun?.id !== command.steerRunId
-    )
-      throw new DomainError('run_inactive', '当前运行已结束，请重新发送。');
+    if (command.type === 'message.send' && command.steerRunId) {
+      const active = runs.get(command.sessionId);
+      if (!active || active.id !== command.steerRunId)
+        throw new DomainError('run_inactive', '当前运行已结束，请重新发送。');
+      if (!peer || !active.controls.steer)
+        throw new DomainError('turn_unavailable', '当前轮次暂时无法接收即时补充。');
+      target(peer, session);
+      active.controls.steer(text, command.requestId);
+      peer.subscriptions.add(command.sessionId);
+      emit(active, { type: 'message.user', messageId: command.requestId, text, scenario });
+      emit(active, { type: 'message.delivery', messageId: command.requestId, status: 'submitted' });
+      return;
+    }
     if (session.activeRun) {
       const active = runs.get(command.sessionId);
       const goal = codexAccount && command.type === 'message.send' && parseGoalAction(text);
@@ -2526,6 +2533,7 @@ export function createProxyServer(options: ServerOptions) {
         connectionId: peer.id,
         adapter,
         accountProvider: codexAccount ? 'codex' : undefined,
+        codexSteer: codexAccount ? true : undefined,
         model: options.claude?.model,
         version,
         sessions: store.list(),
@@ -2583,6 +2591,7 @@ export function createProxyServer(options: ServerOptions) {
       connectionId: peer.id,
       adapter,
       accountProvider: codexAccount ? 'codex' : undefined,
+      codexSteer: codexAccount ? true : undefined,
       model: options.claude?.model,
       version,
       update: updates?.state,
