@@ -2079,11 +2079,6 @@ details[open] > summary > .fold-chevron {
 .message-delivery.unsettled {
   color: var(--muted);
 }
-/* A question put in while the run went on is a word in passing: a smaller bubble. */
-.message.user.joined .message-content {
-  padding: 7px 14px;
-  font-size: 13px;
-}
 .message-footer .message-time {
   padding: 0 4px;
 }

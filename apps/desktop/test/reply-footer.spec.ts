@@ -159,8 +159,20 @@ test('a question has no heading either; its line is under it at the right', asyn
   const bubble = (await first.locator('.message-content').boundingBox())!;
   const under = (await line.boundingBox())!;
   expect(Math.abs(bubble.x + bubble.width - (under.x + under.width))).toBeLessThanOrEqual(2);
-  // A question put in on the running run is a smaller bubble, and cannot be edited.
+  // A follow-up in the active run uses the same bubble as the opening message.
   await expect(second).toHaveClass(/joined/);
+  const opening = first.locator('.message-content');
+  const followUp = second.locator('.message-content');
+  for (const property of ['font-size', 'line-height', 'padding']) {
+    await expect(followUp).toHaveCSS(
+      property,
+      await opening.evaluate(
+        (element, name) => getComputedStyle(element).getPropertyValue(name),
+        property,
+      ),
+    );
+  }
+  expect((await followUp.boundingBox())!.height).toBeCloseTo(bubble.height, 1);
   await expect(second.getByRole('button', { name: '编辑重发', exact: true })).toHaveCount(0);
   await page.mouse.move(2, 2);
   // Plainly received is quiet; a delivery left unconfirmed stays in sight without the pointer.
