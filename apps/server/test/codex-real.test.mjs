@@ -1,4 +1,6 @@
 import { CodexAccount } from '../src/codex-account.ts';
+import { codexForkPoint } from '../src/codex-fork.ts';
+import { SessionStore } from '../src/store.ts';
 import { runCodexChat } from '../src/codex-chat.ts';
 import { codexTerminalBridge } from '../src/codex-terminal-bridge.ts';
 import { spawn } from 'node:child_process';
@@ -26,7 +28,11 @@ test(
       join(skillDir, 'SKILL.md'),
       '---\nname: desk-test-skill\ndescription: A local test skill.\n---\nReport the result.\n',
     );
-    t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }));
+    let store;
+    t.after(() => {
+      store?.close();
+      rmSync(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+    });
     const env = {
       SystemRoot: process.env.SystemRoot,
       PATH: process.env.PATH,
@@ -162,14 +168,26 @@ test(
         'model_providers.fixture.base_url="http://127.0.0.1:' + server.address().port + '/v1"',
       ];
       let thread, usage;
+      store = new SessionStore(join(root, 'proxy'));
+      const device = { id: randomUUID(), name: 'fixture' };
+      const source = store.create(randomUUID(), 'fixture', cwd, device);
+      const messageIds = [randomUUID(), randomUUID()];
       for (let i = 1; i <= 2; i++) {
         const events = [];
         const saved = thread;
+        const runId = randomUUID();
+        const messageId = messageIds[i - 1];
+        store.append(source.id, runId, {
+          type: 'message.user',
+          messageId,
+          text: 'fixture turn ' + i,
+          scenario: 'chat',
+        });
         const result = await runCodexChat({
           runtime: { cwd, env, file: cli, args },
           thread,
           message: 'fixture turn ' + i,
-          messageId: randomUUID(),
+          messageId,
           signal: AbortSignal.timeout(40000),
           bind: (id) => {
             thread = id;
@@ -178,7 +196,10 @@ test(
             usage = t;
           },
           approve: async () => false,
-          emit: (e) => events.push(e),
+          emit: (e) => {
+            events.push(e);
+            store.append(source.id, runId, e);
+          },
         });
         assert.equal(result, 'completed');
         if (saved) assert.equal(thread, saved);
@@ -222,6 +243,72 @@ test(
       assert.equal(await acknowledged, 'received');
       assert.ok(inputs.slice(2).some((input) => JSON.stringify(input).includes(steeringText)));
       assert.equal(reports.length, 1);
+      const branching = new CodexAccount(
+        () => {},
+        () => spawn(cli, [...args, 'app-server'], { env, stdio: ['pipe', 'pipe', 'ignore'] }),
+      );
+      try {
+        const native = await branching.forkTurns(thread);
+        assert.equal(native.length, 3);
+        for (const [point, through] of [
+          [messageIds[0], true],
+          [messageIds[1], false],
+          [messageIds[0], false],
+        ]) {
+          const cut = codexForkPoint(store.snapshot(source.id).events, native, point, through);
+          const forked = await branching.forkThread(thread, cwd, cut.boundary);
+          assert.notEqual(forked, thread);
+          const copy = store.fork(
+            randomUUID(),
+            source.id,
+            randomUUID(),
+            'fork',
+            false,
+            { device },
+            cut.beforeSequence,
+            forked,
+            cut.excludedMessages,
+          );
+          assert.equal(store.codexThread(copy.id), forked);
+          const retained = point === messageIds[0] && !through ? [] : [messageIds[0]];
+          const kept = store
+            .get(copy.id)
+            .events.filter(({ payload }) => payload.type === 'message.user');
+          assert.deepEqual(
+            kept.map(({ payload }) => payload.messageId),
+            retained,
+          );
+          assert.deepEqual(
+            (await branching.forkTurns(forked)).map(({ id }) => id),
+            retained.length ? [native[0].id] : [],
+          );
+          if (!through) continue;
+          assert.equal(
+            await runCodexChat({
+              runtime: { cwd, env, file: cli, args },
+              thread: forked,
+              message: 'continue only the historical branch',
+              messageId: randomUUID(),
+              signal: AbortSignal.timeout(10000),
+              bind: (id) => assert.equal(id, forked),
+              usage: () => {},
+              approve: async () => false,
+              emit: () => {},
+            }),
+            'completed',
+          );
+          const context = JSON.stringify(inputs.at(-1));
+          assert.match(context, /fixture turn 1/);
+          assert.match(context, /structured response 1/);
+          assert.doesNotMatch(context, /fixture turn 2|begin a steerable turn/);
+        }
+        assert.deepEqual(
+          (await branching.forkTurns(thread)).map(({ id }) => id),
+          native.map(({ id }) => id),
+        );
+      } finally {
+        branching.stop();
+      }
       const compactEvents = [];
       const compacted = await runCodexChat({
         runtime: { cwd, env, file: cli, args },

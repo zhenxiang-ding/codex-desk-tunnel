@@ -705,6 +705,7 @@ export class SessionStore {
     place: { device: Device; projectPath?: string },
     beforeSequence?: number,
     codexThread?: string,
+    excludedMessages?: ReadonlySet<string>,
   ): Session {
     const { session: source } = this.get(sourceId);
     const now = new Date().toISOString();
@@ -724,10 +725,15 @@ export class SessionStore {
       updatedAt: now,
       activeRun: null,
     };
-    const events = this.events(sourceId, 0, beforeSequence).filter(
-      ({ payload }) =>
-        native || (payload.type !== 'native.session' && payload.type !== 'native.context'),
-    );
+    const events = this.events(sourceId, 0, beforeSequence).filter(({ payload }) => {
+      if (!native && (payload.type === 'native.session' || payload.type === 'native.context'))
+        return false;
+      return !(
+        'messageId' in payload &&
+        payload.messageId &&
+        excludedMessages?.has(payload.messageId)
+      );
+    });
     this.database.exec('BEGIN');
     try {
       // A copy placed in a folder of its own makes it a project; one beside its source is where that is.

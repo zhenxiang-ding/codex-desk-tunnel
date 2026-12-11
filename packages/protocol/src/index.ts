@@ -523,6 +523,7 @@ export const eventPayloadSchema = z.discriminatedUnion('type', [
     text: z.string(),
     scenario: scenarioSchema,
     queuedFollowUp: z.literal(true).optional(),
+    codexItemId: z.string().optional(),
     // Sent by the "continue" button rather than written: the page shows a mark in place of the text.
     continued: z.boolean().optional(),
   }),
@@ -1141,6 +1142,7 @@ export const commandSchema = z.discriminatedUnion('type', [
       ...request,
       sessionId: id,
       beforeMessageId: id.optional(),
+      throughMessageId: id.optional(),
       projectPath: z.string().trim().min(1).max(2048).optional(),
     })
     .strict(),
@@ -1409,6 +1411,7 @@ export const serverMessageSchema = z.discriminatedUnion('type', [
     adapter: z.enum(['simulation', 'claude-code']),
     accountProvider: z.literal('codex').optional(),
     codexSteer: z.literal(true).optional(),
+    codexHistoryFork: z.literal(true).optional(),
     codexTerminalChat: z.literal(true).optional(),
     sessionMute: z.literal(true).optional(),
     model: z.string().optional(),

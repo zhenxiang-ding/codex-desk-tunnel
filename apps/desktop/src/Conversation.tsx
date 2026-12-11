@@ -20,6 +20,7 @@ import {
   FileText,
   FoldVertical,
   Globe,
+  GitFork,
   Image as ImageIcon,
   LoaderCircle,
   MessageSquare,
@@ -93,6 +94,8 @@ type Live = {
   backgroundTool: (tool: Tool) => void;
   // Absent while a fork cannot be made.
   edit?: (item: Text) => void;
+  forkHere?: (messageId: string) => void;
+  historicalEdit: boolean;
 };
 const icons: Record<Category, typeof Wrench> = {
   command: SquareTerminal,
@@ -513,6 +516,7 @@ function Message({
   item,
   native,
   edit,
+  forkHere,
   footer,
   closing = false,
   latest = false,
@@ -521,6 +525,7 @@ function Message({
   item: Text;
   native: boolean;
   edit?: (item: Text) => void;
+  forkHere?: (messageId: string) => void;
   footer?: ReactNode;
   closing?: boolean;
   latest?: boolean;
@@ -581,6 +586,17 @@ function Message({
               onClick={() => edit(item)}
             >
               <Pencil />
+            </button>
+          )}
+          {forkHere && (!item.delivery || item.delivery === 'received') && (
+            <button
+              type="button"
+              className="message-action"
+              aria-label="从此轮分叉"
+              title="创建新会话，保留到这一轮结束的上下文和回复"
+              onClick={() => forkHere(item.id)}
+            >
+              <GitFork />
             </button>
           )}
           <CopyButton text={item.text} />
@@ -749,7 +765,12 @@ function TurnView({
         <Message
           item={turn.question}
           native={native}
-          edit={turn.joined ? undefined : live.edit}
+          edit={
+            !turn.joined && (live.historicalEdit || turn.question.delivery === 'not_sent')
+              ? live.edit
+              : undefined
+          }
+          forkHere={live.forkHere}
           joined={turn.joined}
         />
       )}
@@ -819,6 +840,8 @@ export default function Conversation({
   backgroundTask,
   stop,
   edit,
+  historicalEdit = true,
+  forkHere,
   findRequest,
   here,
   openInFiles,
@@ -859,6 +882,8 @@ export default function Conversation({
     // Whether the answer reached the service.
   ) => Promise<boolean>;
   edit?: (messageId: string, text: string, deliveryStatus?: Text['delivery']) => void;
+  historicalEdit?: boolean;
+  forkHere?: (messageId: string) => void;
   clock: Clock;
   // What the session's background tasks last said of themselves, by task.
   progress: Record<string, TaskProgress> | undefined;
@@ -1018,6 +1043,8 @@ export default function Conversation({
       });
     },
     edit: edit && !running ? (item) => edit(item.id, item.text, item.delivery) : undefined,
+    historicalEdit,
+    forkHere: running ? undefined : forkHere,
     taskControl: (tool) =>
       connected &&
       ownsRun &&

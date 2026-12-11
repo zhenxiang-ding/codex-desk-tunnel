@@ -14,7 +14,7 @@ const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000);
 // Two finished turns. The first reply is written over 25 minutes, so the time under it must be the one of its last
 // text, not of its first. The second question is put in on the same run, and its delivery was never confirmed.
 // Unfinished, only the first turn is there, still running, its figures already reported.
-async function open(page: import('@playwright/test').Page, finished = true) {
+async function open(page: import('@playwright/test').Page, finished = true, codexFork?: boolean) {
   await page.addInitScript(() =>
     localStorage.setItem('proxy-prefs', JSON.stringify({ stats: { enabled: true } })),
   );
@@ -35,6 +35,8 @@ async function open(page: import('@playwright/test').Page, finished = true) {
     updatedAt: now,
     activeRun: null,
   };
+  const branch = { ...session, id: randomUUID(), title: '从第一轮分叉' };
+  const forks: { sessionId: string; throughMessageId?: string }[] = [];
   const stats = {
     requests: 1,
     inputTokens: 10,
@@ -66,12 +68,21 @@ async function open(page: import('@playwright/test').Page, finished = true) {
           version: '0.0.1',
           connectionId,
           adapter: 'claude-code',
+          accountProvider: codexFork === undefined ? undefined : 'codex',
+          codexHistoryFork: codexFork || undefined,
           projects: [],
           sessions: [session],
         });
         return;
       }
+      if (message.type === 'session.fork') {
+        forks.push(message);
+        reply({ type: 'session.updated', session: branch });
+        reply({ type: 'response', requestId: message.requestId, ok: true, sessionId: branch.id });
+        return;
+      }
       if (message.type === 'session.subscribe') {
+        sequence = 0;
         const events = [
           event(minutesAgo(40), {
             type: 'message.user',
@@ -106,14 +117,19 @@ async function open(page: import('@playwright/test').Page, finished = true) {
           event(minutesAgo(2), { type: 'text.delta', messageId: replies[1], text: '第二答。' }),
           event(minutesAgo(1), { type: 'turn.stats', messageId: questions[1], ...stats }),
         ];
-        const shown = finished ? events : [events[0], events[1], events[2], events[5]];
+        const isBranch = message.sessionId === branch.id;
+        const shown = isBranch
+          ? events.slice(0, 6).map((entry) => ({ ...entry, sessionId: branch.id }))
+          : finished
+            ? events
+            : [events[0], events[1], events[2], events[5]];
         reply({
           type: 'session.snapshot',
           requestId: message.requestId,
-          session,
+          session: isBranch ? branch : session,
           mode: 'replace',
           firstSequence: 1,
-          lastSequence: sequence,
+          lastSequence: isBranch ? shown.length : sequence,
           hasEarlier: false,
           events: shown,
         });
@@ -135,7 +151,29 @@ async function open(page: import('@playwright/test').Page, finished = true) {
     .locator('.session-select')
     .click();
   await expect(page.locator('.message.assistant')).toHaveCount(finished ? 2 : 1);
+  return { session, questions, forks };
 }
+
+test('forking the first Codex turn opens the historical branch with an empty draft', async ({
+  page,
+}) => {
+  const { session, questions, forks } = await open(page, true, true);
+  const first = page.locator('.message.user').first();
+  await first.hover();
+  await first.getByRole('button', { name: '从此轮分叉' }).click();
+  await expect(page.locator('.session-row.selected')).toContainText('从第一轮分叉');
+  expect(forks).toHaveLength(1);
+  expect(forks[0]).toMatchObject({ sessionId: session.id, throughMessageId: questions[0] });
+  await expect(page.locator('.message.assistant')).toHaveCount(1);
+  await expect(page.locator('.message.assistant')).toContainText('第一答');
+  await expect(page.getByRole('textbox', { name: '消息' })).toHaveValue('');
+});
+
+test('an older Codex server does not advertise historical fork actions', async ({ page }) => {
+  await open(page, true, false);
+  await expect(page.getByRole('button', { name: '从此轮分叉' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '编辑重发' })).toHaveCount(0);
+});
 
 test('a reply has no heading; copy, figures and time are under it', async ({ page }) => {
   await open(page);

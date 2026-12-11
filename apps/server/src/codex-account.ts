@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessByStdio } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { titlePrompt } from './codex-session-info.ts';
+import type { ForkTurn } from './codex-fork.ts';
 import type { Readable, Writable } from 'node:stream';
 import {
   codexModelSchema,
@@ -163,17 +164,44 @@ export class CodexAccount {
     }>('thread/read', { threadId, includeTurns: false });
     return thread.id === threadId ? thread : undefined;
   }
-  async forkThread(threadId: string, cwd: string) {
+  async forkTurns(threadId: string) {
     await this.start();
-    const { thread } = await this.rpc<{ thread: { id: string } }>('thread/fork', {
-      threadId,
-      cwd,
-      excludeTurns: true,
-    });
-    if (!/^[\da-f-]{36}$/i.test(thread.id) || thread.id === threadId)
-      throw Error('Codex 返回的分叉无效。');
-    await this.rpc('thread/unsubscribe', { threadId: thread.id }).catch(() => {});
-    return thread.id;
+    const turns: ForkTurn[] = [];
+    let cursor: string | null = null;
+    do {
+      const page: { data: ForkTurn[]; nextCursor: string | null } = await this.rpc(
+        'thread/turns/list',
+        { threadId, cursor, limit: 50, sortDirection: 'asc', itemsView: 'full' },
+      );
+      turns.push(...page.data);
+      cursor = page.nextCursor;
+    } while (cursor);
+    return turns;
+  }
+  async forkThread(
+    threadId: string,
+    cwd: string,
+    boundary?: { beforeTurnId: string } | { lastTurnId: string },
+  ) {
+    // The CLI keeps a writer open after unsubscribe. Release it before another process resumes the fork.
+    const worker = new CodexAccount(() => {}, this.launch);
+    try {
+      await worker.start();
+      const { thread } = await worker.rpc<{ thread: { id: string } }>('thread/fork', {
+        threadId,
+        cwd,
+        excludeTurns: true,
+        ...boundary,
+      });
+      if (!/^[\da-f-]{36}$/i.test(thread.id) || thread.id === threadId)
+        throw Error('Codex 返回的分叉无效。');
+      return thread.id;
+    } finally {
+      const child = worker.child;
+      const closed = child && new Promise<void>((resolve) => child.once('close', () => resolve()));
+      worker.stop();
+      await closed;
+    }
   }
   async summarizeThread(threadId: string) {
     await this.start();

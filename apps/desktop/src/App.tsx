@@ -1240,7 +1240,7 @@ export function App({
   }
   // A fork continues from the same context in a session of its own. Forking before a message brings that
   // message back as a draft, which is how an earlier message is edited and sent again.
-  async function fork(session: Session, before?: { id: string; text: string }) {
+  async function fork(session: Session, point?: { id: string; draft?: string }) {
     await act(async () => {
       // The copy of a session that is on another computer needs a directory on this one.
       const projectPath = onThis(session) ? undefined : await placeHere(session);
@@ -1248,11 +1248,15 @@ export function App({
       const response = await client.request({
         type: 'session.fork',
         sessionId: session.id,
-        ...(before ? { beforeMessageId: before.id } : {}),
+        ...(point
+          ? point.draft === undefined
+            ? { throughMessageId: point.id }
+            : { beforeMessageId: point.id }
+          : {}),
         ...(projectPath ? { projectPath } : {}),
       });
       if (!response.sessionId) return;
-      if (before) setDraft(response.sessionId, before.text);
+      if (point?.draft !== undefined) setDraft(response.sessionId, point.draft);
       show(response.sessionId);
     });
   }
@@ -2164,8 +2168,14 @@ export function App({
                         setDraft(selected!.id, text);
                         return;
                       }
-                      void fork(selected!, { id, text });
+                      void fork(selected!, { id, draft: text });
                     }
+              }
+              historicalEdit={!codexMode || !!state.codexHistoryFork}
+              forkHere={
+                selected && !controlsDisabled && !away && state.codexHistoryFork
+                  ? (id) => void fork(selected, { id })
+                  : undefined
               }
               stopTask={(taskId) => {
                 void act(async () => {

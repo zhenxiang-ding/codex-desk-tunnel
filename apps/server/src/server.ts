@@ -3,6 +3,7 @@ import { codexTerminalBridge } from './codex-terminal-bridge.ts';
 import { codexTerminalEvents } from './codex-terminal-events.ts';
 import { randomUUID, createHash, timingSafeEqual } from 'node:crypto';
 import { CodexAccount } from './codex-account.ts';
+import { codexForkPoint } from './codex-fork.ts';
 import { runCodexChat, type CodexInbox } from './codex-chat.ts';
 import { parseGoalAction, type GoalAction } from '@cc-desk-tunnel/protocol';
 import { codexTitle, readCodexCompaction, restoreCodexSessionInfo } from './codex-session-info.ts';
@@ -2029,21 +2030,45 @@ export function createProxyServer(options: ServerOptions) {
     const place = { device: deviceOf(peer), projectPath: command.projectPath };
     const existing = store.created(command.requestId);
     if (existing) return existing.id;
-    const before = command.beforeMessageId
-      ? store.forkPoint(command.sessionId, command.beforeMessageId)
-      : undefined;
+    if (command.beforeMessageId && command.throughMessageId)
+      throw new DomainError('fork_point', '请选择一个分叉位置。');
+    const point = command.beforeMessageId ?? command.throughMessageId;
+    let before: number | undefined;
+    let excludedMessages: Set<string> | undefined;
     const title = `${session.title.slice(0, 116)}（分叉）`;
     let id: string = randomUUID();
     let resumable = false;
     let codexFork: string | undefined;
     mutations.set(command.sessionId, 'session');
     try {
-      const sourceThread = codexAccount && store.codexThread(command.sessionId);
-      if (codexAccount && sourceThread && !before) {
-        const cwd = join(store.directory, 'codex', id);
-        mkdirSync(cwd, { recursive: true, mode: 0o700 });
-        codexFork = await codexAccount.forkThread(sourceThread, cwd);
-      } else if (options.claude && store.hasNativeContext(command.sessionId)) {
+      if (codexAccount) {
+        const sourceThread = store.codexThread(command.sessionId);
+        if (!sourceThread && point)
+          throw new DomainError('fork_point', '这个会话没有可分叉的 Codex 原生历史。');
+        if (sourceThread) {
+          const cut =
+            point &&
+            codexForkPoint(
+              store.get(command.sessionId).events,
+              await codexAccount.forkTurns(sourceThread),
+              point,
+              !!command.throughMessageId,
+            );
+          const cwd = join(store.directory, 'codex', id);
+          mkdirSync(cwd, { recursive: true, mode: 0o700 });
+          codexFork = await codexAccount.forkThread(
+            sourceThread,
+            cwd,
+            cut ? cut.boundary : undefined,
+          );
+          if (cut) ({ beforeSequence: before, excludedMessages } = cut);
+        }
+      } else {
+        if (command.throughMessageId)
+          throw new DomainError('fork_point', '当前服务不支持从轮次结束处分叉。');
+        if (point) before = store.forkPoint(command.sessionId, point);
+      }
+      if (!codexAccount && options.claude && store.hasNativeContext(command.sessionId)) {
         const dir = nativeDirectory(store.directory, nativeRoot(command.sessionId));
         if (!command.beforeMessageId) {
           id = (await forkSession(command.sessionId, { dir, title })).sessionId;
@@ -2075,6 +2100,7 @@ export function createProxyServer(options: ServerOptions) {
         place,
         before,
         codexFork,
+        excludedMessages,
       );
       broadcast({ type: 'session.updated', session: created });
       announceProjects();
@@ -2844,6 +2870,7 @@ export function createProxyServer(options: ServerOptions) {
         adapter,
         accountProvider: codexAccount ? 'codex' : undefined,
         codexSteer: codexAccount ? true : undefined,
+        codexHistoryFork: codexAccount ? true : undefined,
         codexTerminalChat: codexAccount ? true : undefined,
         sessionMute: true,
         model: options.claude?.model,
@@ -2904,6 +2931,7 @@ export function createProxyServer(options: ServerOptions) {
       adapter,
       accountProvider: codexAccount ? 'codex' : undefined,
       codexSteer: codexAccount ? true : undefined,
+      codexHistoryFork: codexAccount ? true : undefined,
       codexTerminalChat: codexAccount ? true : undefined,
       sessionMute: true,
       model: options.claude?.model,

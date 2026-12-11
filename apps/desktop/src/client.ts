@@ -170,6 +170,7 @@ export type ClientState = {
   adapter: 'simulation' | 'claude-code';
   accountProvider?: 'codex';
   codexSteer?: true;
+  codexHistoryFork?: true;
   codexTerminalChat?: true;
   sessionMute?: true;
   // The Windows installer version the service offers, if any.
@@ -554,6 +555,7 @@ export class ProxyClient {
           adapter: message.adapter,
           accountProvider: message.accountProvider,
           codexSteer: message.codexSteer,
+          codexHistoryFork: message.codexHistoryFork,
           codexTerminalChat: message.codexTerminalChat,
           sessionMute: message.sessionMute,
           release: message.client?.version ?? null,
@@ -828,6 +830,7 @@ export class ProxyClient {
       account: null,
       accountProvider: undefined,
       codexSteer: undefined,
+      codexHistoryFork: undefined,
       codexTerminalChat: undefined,
       sessionMute: undefined,
     });

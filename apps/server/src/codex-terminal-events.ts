@@ -166,7 +166,13 @@ export function codexTerminalEvents(
             .join('\n');
           if (text) {
             users.add(item.id);
-            emit({ type: 'message.user', messageId: randomUUID(), scenario: 'chat', text });
+            emit({
+              type: 'message.user',
+              messageId: randomUUID(),
+              codexItemId: item.id,
+              scenario: 'chat',
+              text,
+            });
           }
         } else if (item.type === 'contextCompaction') {
           if (compact && !compact.turnId) compact.turnId = p.turnId;

@@ -177,6 +177,7 @@ sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/zhenxiang-ding/code
 若宿主机上的部署目录已移动，可在 `enable-updates` 后填写之前输出的项目名和宿主机端口，例如 `enable-updates cc-desk-tunnel-abcd1234 8788`。脚本通过 Docker 项目标签定位运行中的 `proxy` 容器，核对端口和 Codex 配置后再操作。
 
 - **继续对话**：在本机打开原来的 Desk 会话，直接发送下一条消息。
+- **从历史轮次分叉**：结束当前运行后，点击所选消息下方的分叉图标「从此轮分叉」。新会话保留到该轮结束的上下文和回复。要修改那条消息再发送，可使用旁边的「编辑重发」。历史分叉需要 v0.1.32 或更新的客户端与服务端。
 - **遇到 `stdin is not a terminal`**：在 Windows Terminal 或 CMD 中按第 1 节用 `ssh -t` 登录 VPS，再逐条执行交互命令。可先在 VPS 执行 `tty`，确认输出是 `/dev/pts/…` 等终端设备。启动本机 `cxdt` 时也要使用交互终端。
 
 ## 致谢与许可
