@@ -749,7 +749,9 @@ export default function Composer({
                     ? '请先在终端完成当前确认'
                     : '发送消息到 Codex 终端…'
                   : '会话在终端中打开，结束终端后可以在这里接着聊'
-                : '随心输入…'
+                : runningChat && !steer
+                  ? '当前服务只支持排队发送。升级服务端后可即时补充。'
+                  : '随心输入…'
           }
           value={draft}
           disabled={inputDisabled && !goalDuringRun && !commandRun}

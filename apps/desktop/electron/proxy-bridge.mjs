@@ -145,7 +145,7 @@ export async function openProxyBridge(
   let stopBg;
   const background = binaries.background;
   function announceBg() {
-    if (background && pair?.nativeOnline && pair.remote.readyState === WebSocket.OPEN)
+    if (background && pair?.backgroundReady && pair.remote.readyState === WebSocket.OPEN)
       pair.remote.send(JSON.stringify({ type: 'bg.offer', services: background.getOffer() }));
   }
   let forwards = validateForwards(binaries.forwards ?? []);
@@ -461,8 +461,9 @@ export async function openProxyBridge(
           return;
         }
         clearTimeout(timer);
-        current.nativeOnline = true;
-        if (background && !stopBg) {
+        // Compatible older services can execute commands but do not understand background offers.
+        current.backgroundReady = requestedProtocol === PROTOCOL_VERSION;
+        if (background && current.backgroundReady && !stopBg) {
           stopBg = background.subscribe(announceBg);
           void background.init().then(announceBg, (error) => log(error.message));
         }

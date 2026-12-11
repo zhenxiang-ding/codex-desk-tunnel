@@ -182,6 +182,7 @@ test('running chats queue with Enter and the arrow, and steer with the button an
 test('an older service keeps queueing available without advertising steering', async ({ page }) => {
   const sent = await open(page, true, true, false);
   await expect(page.getByRole('button', { name: /^即时补充/ })).toHaveCount(0);
+  await expect(box(page)).toHaveAttribute('placeholder', /升级服务端后可即时补充/);
   await box(page).fill('后续消息');
   await box(page).press('Control+Enter');
   await expect(box(page)).toHaveValue('后续消息');

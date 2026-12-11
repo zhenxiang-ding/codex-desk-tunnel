@@ -150,7 +150,13 @@ const schedules = 'C:\\任务 目录\\schedules.json';
 // A device connected to the service through a forwarder, and what `ssh` on the service's machine can do with it.
 async function device(
   svc,
-  { route = () => svc.port, binaries = {}, config = {}, id = randomUUID() } = {},
+  {
+    route = () => svc.port,
+    binaries = {},
+    config = {},
+    id = randomUUID(),
+    protocolVersion = PROTOCOL_VERSION,
+  } = {},
 ) {
   const forward = await forwarder(route);
   let closedByBridge = false;
@@ -171,7 +177,7 @@ async function device(
   local.send(
     JSON.stringify({
       type: 'auth',
-      protocolVersion: PROTOCOL_VERSION,
+      protocolVersion,
       token: svc.token,
       deviceName: '测试设备',
     }),
@@ -199,6 +205,86 @@ async function device(
     },
   };
 }
+test(
+  'compatible old services do not receive background offers on startup',
+  windows(),
+  async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), 'tunnel-legacy-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    // The bridge only needs a listening loopback port here. The legacy server never dials SSH.
+    await writeFile(
+      join(directory, 'prepare-ssh.ps1'),
+      `
+param($Runtime, $OpenSshDirectory, [int]$Port)
+Set-Content -LiteralPath (Join-Path $Runtime 'port') -Value $Port
+'{"username":"fixture","privateKey":"fixture","hostPublicKey":"fixture"}'
+`,
+    );
+    await writeFile(
+      join(directory, 'component-host.ps1'),
+      `
+param($Runtime, $OpenSshDirectory, $OwnerProcessId)
+$port = [int](Get-Content -LiteralPath (Join-Path $Runtime 'port'))
+$listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $port)
+$listener.Start()
+while (!(Test-Path -LiteralPath (Join-Path $Runtime 'stop'))) { Start-Sleep -Milliseconds 25 }
+$listener.Stop()
+`,
+    );
+    const tls = await certificate(directory);
+    const server = createHttpsServer(tls);
+    const sockets = new WebSocketServer({ server });
+    const protocolVersion = 38;
+    const connectionId = randomUUID();
+    const heard = [];
+    sockets.on('connection', (socket) => {
+      const send = (message) => socket.send(JSON.stringify(message));
+      socket.on('message', (raw) => {
+        const { type } = JSON.parse(raw.toString());
+        heard.push(type);
+        if (type === 'auth') {
+          send({
+            type: 'ready',
+            protocolVersion,
+            version: '0.1.26',
+            adapter: 'claude-code',
+            accountProvider: 'codex',
+            connectionId,
+            projects: [],
+            sessions: [],
+          });
+          send({ type: 'tunnel.offer', connectionId, secret: randomBytes(32).toString('hex') });
+        } else if (type === 'tunnel.credentials') send({ type: 'tunnel.ready', connectionId });
+        else if (type === 'bg.offer')
+          send({ type: 'connection.error', code: 'invalid_command', message: '请求格式无效。' });
+      });
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const dev = await device(
+      { port: server.address().port, fingerprint: new X509Certificate(tls.cert).fingerprint256 },
+      {
+        protocolVersion,
+        binaries: {
+          scriptDirectory: directory,
+          gitBash: null,
+          background: { init: async () => {}, subscribe: () => () => {}, getOffer: () => [] },
+        },
+      },
+    );
+    try {
+      assert.equal((await dev.next('ready')).version, '0.1.26');
+      dev.local.send(JSON.stringify({ type: 'account.status', requestId: randomUUID() }));
+      await until(() => heard.includes('account.status'), 5, 'the desktop startup request');
+      assert.ok(!heard.includes('bg.offer'));
+      assert.ok(!dev.messages.some((message) => message.code === 'invalid_command'));
+    } finally {
+      await dev.close();
+      sockets.close();
+      await new Promise((done) => server.close(done));
+    }
+  },
+);
 const ps = (script) =>
   `"%CC_DESK_TUNNEL_PWSH%" -NoLogo -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(
     `$ProgressPreference='SilentlyContinue';[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);${script}`,
