@@ -151,44 +151,39 @@ async function open(page: Page, codex = false, running = false, supportsSteer = 
 }
 
 const box = (page: Page) => page.getByRole('textbox', { name: '消息' });
-test('running chats queue with Enter and the arrow, and steer with the button and modifier keys', async ({
-  page,
-}) => {
-  const sent = await open(page, true, true);
-  const input = box(page);
-  const arrow = page.getByRole('button', { name: '排队发送', exact: true });
-  const steer = page.getByRole('button', { name: /^即时补充/ });
-  await expect(arrow).toBeDisabled();
-  await expect(steer).toBeDisabled();
-  await input.fill('第一条');
-  await expect(arrow).toBeEnabled();
-  await input.press('Enter');
-  await expect(arrow).toBeDisabled();
-  await input.fill('第二条');
-  await arrow.click();
-  await expect(input).toHaveValue('');
-  await input.fill('第三条');
-  await steer.click();
-  await expect(input).toHaveValue('');
-  await input.fill('第四条');
-  await input.press('Control+Enter');
-  await expect(input).toHaveValue('');
-  await input.fill('第五条');
-  await input.press('Meta+Enter');
-  await expect(input).toHaveValue('');
-  expect(sent).toEqual(['第一条', '第二条', 'steer:第三条', 'steer:第四条', 'steer:第五条']);
-});
+for (const running of [false, true]) {
+  test(`Enter and the send button ${running ? 'steer the active turn' : 'start a turn'}`, async ({
+    page,
+  }) => {
+    const sent = await open(page, true, running);
+    const input = box(page);
+    const button = page.getByRole('button', { name: '发送消息', exact: true });
+    const prefix = running ? 'steer:' : '';
+    await expect(page.getByRole('button', { name: /^即时补充/ })).toHaveCount(0);
+    await expect(button).toBeDisabled();
+    await input.fill('键盘发送');
+    await input.press('Shift+Enter');
+    await expect(input).toHaveValue('键盘发送\n');
+    expect(sent).toEqual([]);
+    await input.press('Enter');
+    await expect(input).toHaveValue('');
+    await input.fill('按钮发送');
+    await button.click();
+    await expect(input).toHaveValue('');
+    expect(sent).toEqual([prefix + '键盘发送\n', prefix + '按钮发送']);
+  });
+}
 
 test('an older service keeps queueing available without advertising steering', async ({ page }) => {
   const sent = await open(page, true, true, false);
   await expect(page.getByRole('button', { name: /^即时补充/ })).toHaveCount(0);
   await expect(box(page)).toHaveAttribute('placeholder', /升级服务端后可即时补充/);
   await box(page).fill('后续消息');
-  await box(page).press('Control+Enter');
-  await expect(box(page)).toHaveValue('后续消息');
-  await expect.poll(() => sent).toEqual([]);
   await box(page).press('Enter');
   await expect.poll(() => sent).toEqual(['后续消息']);
+  await box(page).fill('另一条后续消息');
+  await page.getByRole('button', { name: '发送消息', exact: true }).click();
+  await expect.poll(() => sent).toEqual(['后续消息', '另一条后续消息']);
 });
 test('Codex goals can be reopened, resumed and cleared without opening or stopping a terminal', async ({
   page,
@@ -324,6 +319,13 @@ test('a click puts a command in the box, to be given its arguments', async ({ pa
 
 test.describe('on a touch screen', () => {
   test.use({ hasTouch: true, isMobile: true });
+
+  test('Enter sends Codex input into the current turn', async ({ page }) => {
+    const sent = await open(page, true, true);
+    await box(page).fill('触屏补充');
+    await box(page).press('Enter');
+    await expect.poll(() => sent).toEqual(['steer:触屏补充']);
+  });
 
   test('Enter starts a new line, and still picks a command from the menu', async ({ page }) => {
     const sent = await open(page);

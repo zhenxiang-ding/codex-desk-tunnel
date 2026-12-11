@@ -143,10 +143,7 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
         signal.aborted ||
         !child.stdin.writable
       )
-        throw new DomainError(
-          'turn_unavailable',
-          '当前轮次暂时无法接收即时补充，可以使用发送箭头排队。',
-        );
+        throw new DomainError('turn_unavailable', '当前轮次暂时无法接收即时补充，请稍后重试。');
       if ([...pending.values()].filter((p) => p.method === 'turn/steer').length >= 32)
         throw new DomainError('input_busy', '已有较多即时补充等待确认，请稍后发送。');
       request(

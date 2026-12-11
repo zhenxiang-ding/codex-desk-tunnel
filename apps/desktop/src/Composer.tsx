@@ -1,16 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import {
-  ArrowUp,
-  Folder,
-  Play,
-  Plus,
-  RefreshCw,
-  SendHorizontal,
-  Shrink,
-  Square,
-  SquareSlash,
-} from 'lucide-react';
+import { ArrowUp, Folder, Play, Plus, RefreshCw, Shrink, Square, SquareSlash } from 'lucide-react';
 import { describeCodexGoal, isWindowsPath, skillMention } from '@cc-desk-tunnel/protocol';
 import type {
   AccountQuota,
@@ -77,7 +67,6 @@ export default function Composer({
   quota,
   openAccount,
   send,
-  steer,
   resume,
   compact,
   refresh,
@@ -131,7 +120,6 @@ export default function Composer({
   openAccount: () => void;
   // Sends the draft, or the text given instead of it.
   send: (text?: string) => void;
-  steer?: (runId: string) => void;
   // Present when the session's last turn was stopped or cut off: takes it up again without a message.
   resume?: () => void;
   compact: () => void;
@@ -464,16 +452,6 @@ export default function Composer({
   }
   const runningChat = codex && !!session.activeRun && session.activeRun.surface !== 'terminal';
   const followUp = runningChat && !inputDisabled;
-  const steerRunId =
-    runningChat && steer && !commandRun && !session.activeRun?.codexCommand
-      ? session.activeRun?.id
-      : undefined;
-  const steerKeys = /Mac/i.test(navigator.platform) ? '⌘+Enter' : 'Ctrl+Enter';
-  const sendLabel = runningChat && !session.activeRun?.codexCommand ? '排队发送' : '发送消息';
-  const steerDisabled = inputDisabled || !draft.trim() || tooLong || !!parseCodexCommand(draft);
-  function steerDraft() {
-    if (steerRunId && !steerDisabled) steer?.(steerRunId);
-  }
   function submit() {
     if (commandRun && !tooLong) {
       if (dispatchCommand(draft)) return;
@@ -749,7 +727,7 @@ export default function Composer({
                     ? '请先在终端完成当前确认'
                     : '发送消息到 Codex 终端…'
                   : '会话在终端中打开，结束终端后可以在这里接着聊'
-                : runningChat && !steer
+                : runningChat && !client.state.codexSteer
                   ? '当前服务只支持排队发送。升级服务端后可即时补充。'
                   : '随心输入…'
           }
@@ -793,15 +771,10 @@ export default function Composer({
               return;
             }
             if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-              const steering =
-                followUp && !session.activeRun?.codexCommand && (event.ctrlKey || event.metaKey);
-              // A touch keyboard has no Shift+Enter: there Enter starts a new line and the send button sends.
-              if (!steering && !menuShown && matchMedia('(pointer: coarse)').matches) return;
+              if (!codex && !menuShown && matchMedia('(pointer: coarse)').matches) return;
               event.preventDefault();
-              if (!menuShown) {
-                if (steering) steerDraft();
-                else submit();
-              } else if (!shownItems[at].disabled) shownItems[at].run();
+              if (!menuShown) submit();
+              else if (!shownItems[at].disabled) shownItems[at].run();
             }
           }}
         />
@@ -881,15 +854,6 @@ export default function Composer({
                 <Square />
               </IconButton>
             )}
-          {steerRunId && (
-            <IconButton
-              title={`即时补充（${steerKeys}）`}
-              disabled={steerDisabled}
-              onClick={steerDraft}
-            >
-              <SendHorizontal />
-            </IconButton>
-          )}
           {resume && !draft.trim() ? (
             <IconButton title="接着上一轮继续" className="send-button" onClick={resume}>
               <Play />
@@ -899,8 +863,8 @@ export default function Composer({
               <button
                 type="submit"
                 className="icon-button send-button"
-                aria-label={sendLabel}
-                title={tooLong ? `消息超过 ${messageLimit} 字，删减后再发送` : sendLabel}
+                aria-label="发送消息"
+                title={tooLong ? `消息超过 ${messageLimit} 字，删减后再发送` : '发送消息'}
                 disabled={
                   !draft.trim() ||
                   tooLong ||
