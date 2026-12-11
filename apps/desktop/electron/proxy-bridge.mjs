@@ -12,16 +12,32 @@ import {
   PROTOCOL_VERSION,
   serverMessageSchema,
   MAX_FRAME_BYTES,
+  localForwardSchema,
 } from '@cc-desk-tunnel/protocol';
 import { startWindowsSsh } from './windows-ssh.mjs';
 import { startPosixSsh } from './posix-ssh.mjs';
 import { openChannels } from './tunnel-channels.mjs';
+import { openCarrier } from './tunnel-carrier.mjs';
+import { startMcpRelay } from './mcp-relay.mjs';
 import { httpProxy, openSocket } from './system-proxy.mjs';
 import { channelFailure, controlFailure, passing } from './connect-errors.mjs';
 import { cancelled } from './release-download.mjs';
 // Loaded by the main process from here, so that the package's bundle of this module holds it.
 export { probeService, upgradeService } from './service-upgrade.mjs';
 export { createFiles, gitChanges } from './files.mjs';
+export { BgServiceManager } from './bg-manager.mjs';
+export function validateForwards(items) {
+  if (!Array.isArray(items) || items.length > 32) throw Error('端口转发规则最多 32 条。');
+  const rules = items.map((item) => localForwardSchema.parse(item));
+  if (
+    new Set(rules.map(({ port }) => port)).size !== rules.length ||
+    new Set(rules.map(({ id }) => id)).size !== rules.length
+  )
+    throw Error('每条规则需要不同的服务端端口。');
+  const names = rules.flatMap(({ mcp }) => (mcp ? [mcp.name] : []));
+  if (new Set(names).size !== names.length) throw Error('MCP 名称不能重复。');
+  return rules;
+}
 
 // The SSH service of a connection. The two are started and closed alike and give the same credentials; what
 // is behind them differs with the system: see each module.
@@ -126,6 +142,46 @@ export async function openProxyBridge(
   const server = createServer();
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES });
   let pair;
+  let stopBg;
+  const background = binaries.background;
+  function announceBg() {
+    if (background && pair?.nativeOnline && pair.remote.readyState === WebSocket.OPEN)
+      pair.remote.send(JSON.stringify({ type: 'bg.offer', services: background.getOffer() }));
+  }
+  let forwards = validateForwards(binaries.forwards ?? []);
+  let forwardState = [];
+  const mcpRelays = new Map();
+  function targetOf(rule) {
+    if (!rule) return undefined;
+    if (!rule.stdio) return { host: rule.host, port: rule.targetPort };
+    if (!mcpRelays.has(rule.id)) {
+      const relay = startMcpRelay(rule).catch((error) => {
+        mcpRelays.delete(rule.id);
+        throw error;
+      });
+      mcpRelays.set(rule.id, relay);
+    }
+    return mcpRelays.get(rule.id);
+  }
+  function stopRelays(keep = []) {
+    for (const [id, relay] of mcpRelays)
+      if (!keep.includes(id)) {
+        mcpRelays.delete(id);
+        void relay.then(
+          (server) => server.close(),
+          () => {},
+        );
+      }
+  }
+  const sendForwards = () => {
+    if (pair?.forwardReady && pair.remote.readyState === WebSocket.OPEN)
+      pair.remote.send(
+        JSON.stringify({
+          type: 'forward.offer',
+          forwards: forwards.map(({ id, port, mcp }) => ({ id, port, mcp })),
+        }),
+      );
+  };
   // Kept for the installer download, which uses the same secret and certificate check as the connection.
   let token = '';
   let release;
@@ -333,6 +389,24 @@ export async function openProxyBridge(
       }
       if (message.type === 'web.settings.state')
         webUrl = message.values.enabled ? (message.values.url ?? null) : null;
+      if (message.type === 'forward.state') {
+        forwardState = message.forwards;
+        return;
+      }
+      if (message.type === 'bg.request') {
+        const answer = (result) => {
+          if (remote.readyState === WebSocket.OPEN)
+            remote.send(
+              JSON.stringify({ ...result, type: 'bg.answer', requestId: message.requestId }),
+            );
+        };
+        if (!background) answer({ ok: false, code: 'disabled' });
+        else
+          void background
+            .handleRequest(message)
+            .then(answer, () => answer({ ok: false, code: 'spawn_failed' }));
+        return;
+      }
       // A service of another version refuses the connection but may still offer the installer for its own.
       if (message.type === 'connection.error' && message.client) release = message.client;
       if (message.type === 'connection.error')
@@ -356,6 +430,17 @@ export async function openProxyBridge(
             current.ssh = ssh;
             if (closed || remote.readyState !== WebSocket.OPEN) return;
             current.channels = openChannels(message, ssh.port, dialChannel, fail);
+            if (message.http2 && typeof message.secret === 'string')
+              current.carrier = openCarrier(
+                message,
+                (target) => {
+                  if (target === 'ssh') return { host: '127.0.0.1', port: ssh.port };
+                  const rule = forwards.find(({ id }) => target === `forward-${id}`);
+                  return targetOf(rule);
+                },
+                dialChannel,
+                fail,
+              );
             remote.send(JSON.stringify(ssh.credentials));
           })
           .catch((error) => fail(error.message));
@@ -376,6 +461,15 @@ export async function openProxyBridge(
           return;
         }
         clearTimeout(timer);
+        current.nativeOnline = true;
+        if (background && !stopBg) {
+          stopBg = background.subscribe(announceBg);
+          void background.init().then(announceBg, (error) => log(error.message));
+        }
+        if (current.carrier) {
+          current.forwardReady = true;
+          if (forwards.length) sendForwards();
+        }
         log(
           `Connected as ${message.connectionId.slice(0, 8)} to service ${nativeReady.version ?? 'of unknown version'}; commands can run.`,
         );
@@ -426,6 +520,9 @@ export async function openProxyBridge(
       remote?.terminate();
       await pair?.preparing;
       pair?.channels?.close();
+      pair?.carrier?.close();
+      stopRelays();
+      stopBg?.();
       for (const channel of pair?.files ?? []) channel.terminate();
       await pair?.ssh?.close();
       // What the window was last sent, such as why the connection was given up, reaches it before the end: cut
@@ -560,6 +657,18 @@ export async function openProxyBridge(
     close,
     downloadInstaller,
     openFiles,
+    configureForwards(items) {
+      const next = validateForwards(items);
+      stopRelays(
+        next
+          .filter((rule) => forwards.some((old) => JSON.stringify(old) === JSON.stringify(rule)))
+          .map(({ id }) => id),
+      );
+      forwards = next;
+      forwardState = [];
+      sendForwards();
+    },
+    forwards: () => ({ rules: forwards, state: forwardState, supported: !!pair?.forwardReady }),
     webUrl: () => (closed ? null : webUrl),
     // The installer the service last announced, if any.
     release: () => release,

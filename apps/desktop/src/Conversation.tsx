@@ -55,7 +55,7 @@ import { IconButton, Menu, Modal } from './ui.tsx';
 import { isMac } from './platform.ts';
 import type { MenuItem, MenuPosition } from './ui.tsx';
 import { isPicture, LinkPlace, linkTarget, localPicture } from './links.ts';
-import type { Link } from './links.ts';
+import type { Link, LinkHost } from './links.ts';
 import { followLink, linkMenu } from './linkActions.ts';
 import { pictureUrl, toolPictures } from './pictures.ts';
 import { Picture, PictureDialog } from './Picture.tsx';
@@ -822,6 +822,9 @@ export default function Conversation({
   findRequest,
   here,
   openInFiles,
+  fileHosts,
+  terminalChat,
+  takeOverTerminal,
   suggestions,
   suggest,
   moreExamples,
@@ -860,7 +863,10 @@ export default function Conversation({
   // What the session's background tasks last said of themselves, by task.
   progress: Record<string, TaskProgress> | undefined;
   // Shows a path in the file panel: one on this computer (`here`), or on the computer the session is on.
-  openInFiles?: (path: string, here: boolean) => void;
+  openInFiles?: (path: string, here: boolean, line?: number, deviceId?: string) => void;
+  fileHosts?: ReadonlyMap<string, LinkHost>;
+  terminalChat?: boolean;
+  takeOverTerminal?: () => void;
 }) {
   const turns = useMemo(() => conversation(events), [events]);
   const shownSession = useRef(session?.id);
@@ -904,9 +910,10 @@ export default function Conversation({
             projectPath: session.projectPath,
             here: here && !!window.desktop,
             browser: !window.desktop,
+            hosts: fileHosts,
           }
         : null,
-    [session?.projectPath, here],
+    [session?.projectPath, here, fileHosts],
   );
   const [linkCard, setLinkCard] = useState<LinkCard | null>(null);
   // The web address a plain click asks about.
@@ -1186,11 +1193,18 @@ export default function Conversation({
                 heading: menu.heading,
                 items: [
                   ...menu.items,
-                  ...(openInFiles && link.kind !== 'web'
+                  ...(openInFiles &&
+                  (link.kind === 'path' || (link.kind === 'elsewhere' && link.sessionPath))
                     ? [
                         {
                           label: '在文件面板显示',
-                          run: () => openInFiles(link.path, link.kind === 'path'),
+                          run: () =>
+                            openInFiles(
+                              link.path,
+                              link.kind === 'path',
+                              link.line,
+                              link.kind === 'elsewhere' ? link.deviceId : undefined,
+                            ),
                         },
                       ]
                     : []),
@@ -1211,6 +1225,18 @@ export default function Conversation({
           if (link?.kind === 'web' && !(commandKey ? event.metaKey : event.ctrlKey)) {
             setLinkCard(null);
             setLeaving(link.url);
+          } else if (
+            openInFiles &&
+            !(commandKey ? event.metaKey : event.ctrlKey) &&
+            (link?.kind === 'path' || (link?.kind === 'elsewhere' && link.sessionPath))
+          ) {
+            setLinkCard(null);
+            openInFiles(
+              link.path,
+              link.kind === 'path',
+              link.line,
+              link.kind === 'elsewhere' ? link.deviceId : undefined,
+            );
           } else if (link) void followLink(link, (note) => showLink(anchor, link, note));
         }}
         onPointerOver={(event) => {
@@ -1427,7 +1453,20 @@ export default function Conversation({
                 <span
                   className={`running-dot${session.activeRun.activity === 'working' && connected ? ' breathing' : ''}`}
                 />
-                {`${terminalState(session.activeRun.activity)} · 进展显示在这里，结束终端后可以在这里接着聊`}
+                {terminalState(session.activeRun.activity)}
+                {terminalChat
+                  ? ' · 消息送入终端会话'
+                  : ' · 进展显示在这里，结束终端后可以在这里接着聊'}
+                {takeOverTerminal && (
+                  <button
+                    type="button"
+                    className="button"
+                    disabled={!connected || busy}
+                    onClick={takeOverTerminal}
+                  >
+                    接着聊
+                  </button>
+                )}
               </div>
             )}
             {session.activeRun &&

@@ -19,6 +19,7 @@ import {
   watchFile,
 } from 'node:fs';
 import { createServer } from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
 import { totalmem } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -34,6 +35,10 @@ import {
 } from '@anthropic-ai/claude-agent-sdk';
 import {
   authSchema,
+  bgAnswerSchema,
+  bgOfferSchema,
+  bgRequestSchema,
+  bgServiceNameSchema,
   commandSchema,
   continues,
   deviceIdentitySchema,
@@ -47,6 +52,8 @@ import {
   runWorking,
   TUNNEL_CLOSE,
   tunnelAttachSchema,
+  tunnelCarrierSchema,
+  forwardOfferSchema,
   filesAttachSchema,
   tunnelCredentialsSchema,
   terminalControlSchema,
@@ -55,6 +62,9 @@ import {
 } from '@cc-desk-tunnel/protocol';
 import type {
   AccountState,
+  BgAnswer,
+  BgRequest,
+  BgServiceSummary,
   Command,
   Device,
   EventPayload,
@@ -104,6 +114,7 @@ import { SessionStore } from './store.ts';
 import { Throttle } from './throttle.ts';
 import {
   Door,
+  deviceHosts,
   ProbeFailure,
   Tunnel,
   program,
@@ -119,6 +130,8 @@ import type { UpdateOptions } from './updates.ts';
 import { UsageLog, createUsageReceiver, telemetryEnvironment } from './usage.ts';
 import { WebAccess } from './web-access.ts';
 import { browserActivity, browserCommands, isWebCommand } from './web-commands.ts';
+import { bgSocket, listenBgRequests, quoteShellCommand } from './bg-command.ts';
+import type { AskedBg, BgCommandOutcome } from './bg-command.ts';
 
 type Peer = {
   socket: WebSocket;
@@ -133,6 +146,7 @@ type Peer = {
   name: string;
   device?: Device;
   tunnel?: Tunnel;
+  backgroundServices?: BgServiceSummary[];
   registering: boolean;
   // The client said it was closing the connection: nothing is kept for it to come back to.
   left: boolean;
@@ -211,6 +225,8 @@ type Terminal = {
   commandDevice?: string;
   commandFinished?: boolean;
   runtime?: 'codex';
+  codexBridge?: Awaited<ReturnType<typeof codexTerminalBridge>>;
+  codexInput?: { threadId: string; pending: Set<string> };
   id: string;
   sessionId: string;
   // The connection showing it. The terminal outlives a lost connection by `graceMs`.
@@ -575,7 +591,147 @@ export function createProxyServer(options: ServerOptions) {
   // Which of the user's computers are connected and whether commands reach them, told to every window when
   // it changes. A computer whose runs wait for it to come back is not connected.
   let presence = '';
+  let bgRequests: Awaited<ReturnType<typeof listenBgRequests>> | undefined;
+  const bgReplies = new Map<string, { peer: Peer; done: (reply?: BgAnswer) => void }>();
+  const bgPeer = (device: string) =>
+    [...(seats.get(device)?.peers ?? [])].findLast(
+      (peer) => peer.backgroundServices !== undefined && peer.socket.readyState === WebSocket.OPEN,
+    );
+  function requestBg(peer: Peer, payload: Omit<BgRequest, 'type' | 'requestId'>) {
+    const requestId = randomUUID();
+    const request = bgRequestSchema.parse({ type: 'bg.request', requestId, ...payload });
+    return new Promise<BgAnswer | undefined>((resolve) => {
+      const done = (reply?: BgAnswer) => {
+        clearTimeout(timer);
+        bgReplies.delete(requestId);
+        resolve(reply);
+      };
+      const timer = setTimeout(done, 12000);
+      bgReplies.set(requestId, { peer, done });
+      send(peer, request);
+    });
+  }
+  async function servicesCommand(value: unknown, signal: AbortSignal): Promise<BgCommandOutcome> {
+    if (closing || !value || typeof value !== 'object') return { outcome: 'invalid' };
+    const request = value as AskedBg;
+    if (typeof request.session !== 'string' || !request.session) return { outcome: 'invalid' };
+    let session: Session;
+    try {
+      session = store.get(request.session).session;
+    } catch {
+      return { outcome: 'invalid' };
+    }
+    const online = [...seats.values()].flatMap((seat) => {
+      const owner = bgPeer(seat.device);
+      return owner?.device ? [owner.device] : [];
+    });
+    const names = deviceHosts(online);
+    const own = session.device?.id;
+    const device =
+      !request.on || request.on === 'device'
+        ? own
+        : online.find(({ id, name }) => names.get(id) === request.on || name === request.on)?.id;
+    const computer = names.get(device ?? '') ?? request.on ?? 'device';
+    if (request.action === 'list') {
+      if (request.on && !device) return { outcome: 'unknown', host: request.on };
+      return {
+        outcome: 'listed',
+        filtered: !!request.on,
+        computer,
+        devices: online
+          .filter(({ id }) => !request.on || id === device)
+          .map(({ id, name }) => ({
+            host: names.get(id) ?? name,
+            deviceName: name,
+            ready: true,
+            services: bgPeer(id)?.backgroundServices ?? [],
+          })),
+      };
+    }
+    if (!device) return request.on ? { outcome: 'unknown', host: request.on } : { outcome: 'own' };
+    const owner = bgPeer(device);
+    if (!owner?.device) return { outcome: 'offline', computer };
+    if (!bgServiceNameSchema.safeParse(request.name).success) return { outcome: 'invalid' };
+    const serviceName = request.name;
+    if (request.action === 'wait') {
+      if (
+        request.timeout !== undefined &&
+        (!Number.isInteger(request.timeout) || request.timeout < 1 || request.timeout > 86400)
+      )
+        return { outcome: 'invalid' };
+      const end = Date.now() + (request.timeout ?? 86400) * 1000;
+      while (!closing && !signal.aborted && Date.now() < end) {
+        const service = bgPeer(device)?.backgroundServices?.find(
+          ({ name }) => name === serviceName,
+        );
+        if (service && service.state !== 'running') return { outcome: 'waited', computer, service };
+        if (!service && bgPeer(device)) return { outcome: 'not_found', computer, serviceName };
+        await delay(500, undefined, { signal }).catch(() => {});
+      }
+      return { outcome: 'timeout', computer, serviceName, timeout: request.timeout };
+    }
+    const shell =
+      request.action === 'run'
+        ? (request.shell ??
+          store.execution(device, platformOf(owner.device)).shell ??
+          (platformOf(owner.device) === 'win32' ? 'pwsh' : 'bash'))
+        : undefined;
+    let reply: BgAnswer | undefined;
+    try {
+      reply = await requestBg(owner, {
+        action: request.action,
+        name: serviceName,
+        ...(request.action === 'run' && {
+          shell,
+          command:
+            request.command ??
+            (Array.isArray(request.argv) && request.argv.every((part) => typeof part === 'string')
+              ? quoteShellCommand(request.argv, shell!)
+              : undefined),
+          cwd: request.cwd ?? (device === own ? session.projectPath : undefined),
+          session: { id: session.id, title: session.title },
+        }),
+        ...(request.action === 'log' && { tail: request.tail }),
+      });
+    } catch {
+      return { outcome: 'invalid' };
+    }
+    if (!reply) return { outcome: 'device_timeout', computer, serviceName };
+    if (!reply.ok)
+      return {
+        outcome: reply.code === 'invalid_request' ? 'invalid' : (reply.code ?? 'spawn_failed'),
+        computer,
+        serviceName,
+        detail: reply.message,
+      };
+    if (request.action === 'log')
+      return {
+        outcome: 'logged',
+        computer,
+        serviceName,
+        content: reply.log ?? '',
+        truncated: !!reply.truncated,
+      };
+    if (request.action === 'rm') return { outcome: 'removed', computer, serviceName };
+    if (!reply.service) return { outcome: 'spawn_failed', computer, serviceName };
+    return {
+      outcome:
+        request.action === 'run'
+          ? 'started'
+          : request.action === 'restart'
+            ? 'restarted'
+            : 'stopped',
+      computer,
+      service: reply.service,
+    };
+  }
   function devices(): ServerMessage {
+    const hosts = deviceHosts(
+      [...seats.values()].flatMap((seat) => {
+        const device = [...seat.peers].findLast((peer) => peer.device)?.device;
+        return seat.door && device ? [device] : [];
+      }),
+    );
     return {
       type: 'devices',
       devices: [
@@ -592,7 +748,9 @@ export function createProxyServer(options: ServerOptions) {
             {
               ...device,
               ready: !options.tunnel || !!seat.door?.ready,
+              host: hosts.get(device.id),
               shells,
+              bg: bgPeer(device.id)?.backgroundServices,
               ...(shell ? { shell } : {}),
             },
           ];
@@ -644,6 +802,10 @@ export function createProxyServer(options: ServerOptions) {
   }
   // Stores an event and sends it to the session's subscribers.
   function record(sessionId: string, runId: string, payload: EventPayload, createdAt?: string) {
+    if (payload.type === 'codex.usage' && !payload.contextOnly) {
+      const device = store.get(sessionId).session.device;
+      if (device) payload = { ...payload, usageDevice: { id: device.id, name: device.name } };
+    }
     const event = store.append(sessionId, runId, payload, createdAt);
     broadcast({ type: 'session.event', event }, sessionId);
     if (payload.type === 'native.metrics' && payload.cacheTtl)
@@ -836,6 +998,16 @@ export function createProxyServer(options: ServerOptions) {
       });
     } else if (live.requests) emit(run, { type: 'turn.stats', messageId, ...live, partial });
   }
+  function codexMcpArgs(device: string) {
+    const configured = new Map<string, string>();
+    for (const peer of seats.get(device)?.peers ?? [])
+      for (const { name, path, port } of peer.tunnel?.mcpForwards() ?? [])
+        configured.set(`desk_${name}`, `http://127.0.0.1:${port}${path}`);
+    return [...configured].flatMap(([name, url]) => [
+      '-c',
+      `mcp_servers.${name}.url=${JSON.stringify(url)}`,
+    ]);
+  }
   async function codexChat(
     run: Run,
     session: Session,
@@ -857,6 +1029,7 @@ export function createProxyServer(options: ServerOptions) {
         store.execution(session.device?.id, platformOf(session.device)),
         bin,
       );
+      runtime.args.push(...codexMcpArgs(run.device));
       const previousReading = store.lastCodexEvent(session.id, 'codex.usage')?.payload;
       const skills =
         text.includes('[$') && codexAccount
@@ -1218,6 +1391,63 @@ export function createProxyServer(options: ServerOptions) {
     }
     await terminal.process?.close();
   }
+  function sendToCodexTerminal(peer: Peer, command: CommandOf<'message.send'>, terminal: Terminal) {
+    const { requestId, sessionId, text, scenario } = command;
+    const existing = store.userMessage(sessionId, requestId);
+    if (existing?.payload.type === 'message.user') {
+      if (existing.payload.text !== text || existing.payload.scenario !== scenario)
+        throw new DomainError('request_conflict', '请求 ID 已被其他内容使用。');
+      return;
+    }
+    const { codexBridge, codexInput } = terminal;
+    if (command.steerRunId)
+      throw new DomainError('turn_unavailable', '终端会话通过 Codex 原生队列接收消息。');
+    if (
+      !codexBridge ||
+      !codexInput ||
+      !terminal.process ||
+      terminal.process.closing ||
+      terminal.commandView
+    )
+      throw new DomainError('terminal_unready', 'Codex 终端尚未就绪。');
+    if (terminal.continued.activity === 'waiting')
+      throw new DomainError('terminal_waiting', '请先在终端完成当前确认。');
+    const { threadId, pending } = codexInput;
+    if (pending.size >= 32) throw new DomainError('input_busy', '终端待发消息已满，请稍后发送。');
+    peer.subscriptions.add(sessionId);
+    pending.add(requestId);
+    emit(terminal, {
+      type: 'message.user',
+      messageId: requestId,
+      text,
+      scenario,
+      queuedFollowUp: true,
+    });
+    emit(terminal, { type: 'message.delivery', messageId: requestId, status: 'submitted' });
+    track(
+      codexBridge
+        .request('thread/queue/add', {
+          threadId,
+          input: [{ type: 'text', text }],
+          clientUserMessageId: requestId,
+        })
+        .then(
+          () => {
+            if (pending.has(requestId))
+              emit(terminal, { type: 'message.delivery', messageId: requestId, status: 'queued' });
+          },
+          (error: Error) => {
+            if (!pending.delete(requestId)) return;
+            emit(terminal, {
+              type: 'message.delivery',
+              messageId: requestId,
+              status: error instanceof DomainError ? 'not_sent' : 'unconfirmed',
+            });
+            emit(terminal, { type: 'native.notice', text: error.message });
+          },
+        ),
+    );
+  }
   // The terminal occupies its session like a run does, so other connections see it as busy.
   async function openTerminal(
     peer: Peer,
@@ -1333,6 +1563,7 @@ export function createProxyServer(options: ServerOptions) {
       }
       const originalThread = store.codexThread(session.id);
       if (codex) {
+        codex.args.push(...codexMcpArgs(device));
         const timings = new CodexRequestTimings();
         const observe = codexTerminalEvents(
           codex.cwd,
@@ -1371,6 +1602,18 @@ export function createProxyServer(options: ServerOptions) {
             ),
           timings,
           store.lastCodexEvent(session.id, 'codex.usage')?.payload,
+          (threadId) => {
+            if (current.codexInput?.threadId === threadId) return;
+            for (const messageId of current.codexInput?.pending ?? [])
+              emit(current, { type: 'message.delivery', messageId, status: 'unconfirmed' });
+            current.codexInput?.pending.clear();
+            current.codexInput = threadId ? { threadId, pending: new Set() } : undefined;
+          },
+          (messageId) => {
+            if (!current.codexInput?.pending.delete(messageId)) return false;
+            emit(current, { type: 'message.delivery', messageId, status: 'received' });
+            return true;
+          },
         );
         bridge = await codexTerminalBridge(
           codex,
@@ -1380,6 +1623,7 @@ export function createProxyServer(options: ServerOptions) {
           },
           timings,
         );
+        current.codexBridge = bridge;
       }
       if (closing || peer.socket.readyState !== WebSocket.OPEN)
         throw new Error('Connection closed');
@@ -1434,6 +1678,9 @@ export function createProxyServer(options: ServerOptions) {
         },
         async (exitCode) => {
           if (terminals.get(current.sessionId) !== current) return;
+          for (const messageId of current.codexInput?.pending ?? [])
+            emit(current, { type: 'message.delivery', messageId, status: 'unconfirmed' });
+          current.codexInput?.pending.clear();
           bridge?.close();
           current.commandView?.dispose();
           settle(current);
@@ -2273,6 +2520,43 @@ export function createProxyServer(options: ServerOptions) {
         });
         return undefined;
       }
+      case 'bg.stop':
+      case 'bg.restart':
+      case 'bg.rm':
+      case 'bg.log': {
+        const owner = bgPeer(command.deviceId);
+        if (!owner) throw new DomainError('device_offline', '后台服务所在电脑不在线。');
+        const action =
+          command.type === 'bg.stop'
+            ? 'stop'
+            : command.type === 'bg.restart'
+              ? 'restart'
+              : command.type === 'bg.rm'
+                ? 'rm'
+                : 'log';
+        const reply = await requestBg(owner, {
+          name: command.name,
+          action,
+          ...(command.type === 'bg.log' && { tail: command.tail, command: command.command }),
+          ...(action === 'restart' && { byUser: true }),
+        });
+        if (!reply?.ok)
+          throw new DomainError(
+            reply?.code ?? 'background_timeout',
+            reply?.message ?? '后台服务未响应。',
+          );
+        if (command.type === 'bg.log')
+          send(peer, {
+            type: 'bg.log',
+            requestId: command.requestId,
+            name: command.name,
+            deviceId: command.deviceId,
+            content: reply.log ?? '',
+            truncated: !!reply.truncated,
+            command: reply.command,
+          });
+        return undefined;
+      }
       case 'project.move': {
         const from = pathKey(command.from);
         if (
@@ -2406,6 +2690,26 @@ export function createProxyServer(options: ServerOptions) {
       case 'terminal.close':
         await closeTerminal(peer, command);
         return command.sessionId;
+      case 'terminal.takeover': {
+        const terminal = terminals.get(session.id);
+        if (
+          !terminal?.process ||
+          terminal.id !== command.terminalId ||
+          terminal.runtime !== 'codex'
+        )
+          throw new DomainError('terminal_inactive', 'Codex 终端已结束。');
+        if (
+          terminal.commandView ||
+          terminal.continued.activity !== 'idle' ||
+          terminal.codexInput?.pending.size
+        )
+          throw new DomainError('terminal_unready', '请等终端空闲并处理完待发消息后接管。');
+        await terminal.process.close();
+        return session.id;
+      }
+      case 'session.mute':
+        broadcast({ type: 'session.updated', session: store.mute(session.id, command.muted) });
+        return session.id;
       case 'terminal.open':
         await openTerminal(peer, command, session);
         return command.sessionId;
@@ -2464,13 +2768,19 @@ export function createProxyServer(options: ServerOptions) {
         controlRun(peer, command);
         return command.sessionId;
     }
-    if (terminals.has(command.sessionId))
-      throw new DomainError('native_busy', '这个会话在 cxdt 里开着，请先退出终端再操作它。');
     if (
       updates?.installing &&
       (command.type === 'message.send' || command.type === 'session.compact')
     )
       throw new DomainError('service_upgrading', '服务端正在升级，重启完成后再发送。');
+    const terminal = terminals.get(command.sessionId);
+    if (terminal) {
+      if (command.type === 'message.send' && terminal.runtime === 'codex') {
+        sendToCodexTerminal(peer, command, terminal);
+        return session.id;
+      }
+      throw new DomainError('native_busy', '这个会话在 cxdt 里开着，请先退出终端再操作它。');
+    }
     switch (command.type) {
       case 'session.configure':
         broadcast({
@@ -2534,6 +2844,8 @@ export function createProxyServer(options: ServerOptions) {
         adapter,
         accountProvider: codexAccount ? 'codex' : undefined,
         codexSteer: codexAccount ? true : undefined,
+        codexTerminalChat: codexAccount ? true : undefined,
+        sessionMute: true,
         model: options.claude?.model,
         version,
         sessions: store.list(),
@@ -2592,6 +2904,8 @@ export function createProxyServer(options: ServerOptions) {
       adapter,
       accountProvider: codexAccount ? 'codex' : undefined,
       codexSteer: codexAccount ? true : undefined,
+      codexTerminalChat: codexAccount ? true : undefined,
+      sessionMute: true,
       model: options.claude?.model,
       version,
       update: updates?.state,
@@ -2659,6 +2973,24 @@ export function createProxyServer(options: ServerOptions) {
       return false;
     }
     return true;
+  }
+  function attachCarrier(peer: Peer, value: unknown) {
+    const attach = tunnelCarrierSchema.safeParse(value);
+    const owner = attach.success
+      ? [...peers].find((other) => other.authenticated && other.id === attach.data.connectionId)
+      : undefined;
+    if (!attach.success || !owner?.tunnel) {
+      peer.socket.close(TUNNEL_CLOSE.unknown, 'Unknown tunnel');
+      return false;
+    }
+    if (!owner.tunnel.matches(attach.data.secret)) {
+      refuse(peer.address, 'tunnel secret');
+      peer.socket.close(TUNNEL_CLOSE.refused, 'Unauthorized');
+      return false;
+    }
+    peers.delete(peer);
+    peer.socket.removeAllListeners('message');
+    return owner.tunnel.attachCarrier(peer.socket);
   }
   // A connection for the file panel, signed in with the secret of its control connection's execution channel.
   // Like a channel it is no peer: it carries one SSH connection, served by `files`, and ends with its owner.
@@ -2954,9 +3286,11 @@ export function createProxyServer(options: ServerOptions) {
           if (
             kind === 'tunnel.attach'
               ? attachChannel(peer, value)
-              : kind === 'files.attach'
-                ? attachFiles(peer, value)
-                : authenticate(peer, value)
+              : kind === 'tunnel.carrier'
+                ? attachCarrier(peer, value)
+                : kind === 'files.attach'
+                  ? attachFiles(peer, value)
+                  : authenticate(peer, value)
           ) {
             clearTimeout(authTimer);
             signedIn = true;
@@ -2987,6 +3321,37 @@ export function createProxyServer(options: ServerOptions) {
         const credentials = tunnelCredentialsSchema.safeParse(value);
         if (credentials.success) {
           registerTunnel(peer, credentials.data);
+          return;
+        }
+        const offer = forwardOfferSchema.safeParse(value);
+        if (offer.success && peer.tunnel && !peer.browser) {
+          track(
+            peer.tunnel.offerForwards(offer.data.forwards).then(
+              (forwards) => send(peer, { type: 'forward.state', forwards }),
+              (error: Error) =>
+                send(peer, {
+                  type: 'forward.state',
+                  forwards: offer.data.forwards.map(({ id, port }) => ({
+                    id,
+                    port,
+                    ready: false,
+                    error: error.message,
+                  })),
+                }),
+            ),
+          );
+          return;
+        }
+        const bgOffer = bgOfferSchema.safeParse(value);
+        if (bgOffer.success && peer.tunnel?.ssh && peer.device && !peer.browser) {
+          peer.backgroundServices = bgOffer.data.services;
+          announce();
+          return;
+        }
+        const bgReply = bgAnswerSchema.safeParse(value);
+        if (bgReply.success && !peer.browser) {
+          const pending = bgReplies.get(bgReply.data.requestId);
+          if (pending?.peer === peer) pending.done(bgReply.data);
           return;
         }
         const identity = deviceIdentitySchema.safeParse(value);
@@ -3061,6 +3426,7 @@ export function createProxyServer(options: ServerOptions) {
         // Why a connection ended is the first thing needed when a run was cut short.
         const device = peer.device?.id;
         const before = [...runs.values()].filter((run) => run.device === device).length;
+        for (const pending of bgReplies.values()) if (pending.peer === peer) pending.done();
         release(peer);
         // A native run that is being ended takes a moment to go: what became of the runs is told by whether the
         // computer still has a place here.
@@ -3079,6 +3445,8 @@ export function createProxyServer(options: ServerOptions) {
       if (codexAccount)
         track(restoreCodexSessionInfo(store, codexAccount, updated, record, () => closing));
       await files?.start();
+      if (options.claude && options.tunnel)
+        bgRequests = await listenBgRequests(bgSocket(store.directory), servicesCommand);
       updates?.start();
       if (usageReceiver)
         options.claude!.environment = telemetryEnvironment(await usageReceiver.listen());
@@ -3095,6 +3463,7 @@ export function createProxyServer(options: ServerOptions) {
     },
     async close() {
       closing = true;
+      await bgRequests?.close();
       codexAccount?.stop();
       web.close();
       updates?.stop();

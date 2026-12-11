@@ -508,6 +508,7 @@ test('Codex backfills retained calls, deduplicates token notifications and resto
     db.exec('CREATE TABLE events(session_id TEXT, data TEXT)');
     const add = db.prepare('INSERT INTO events VALUES (?,?)');
     const now = Date.now();
+    const device = { id: '10000000-0000-4000-8000-000000000069', name: '实验电脑' };
     const event = (total: number, model?: string) =>
       JSON.stringify({
         createdAt: new Date(now - 1000).toISOString(),
@@ -515,6 +516,7 @@ test('Codex backfills retained calls, deduplicates token notifications and resto
           type: 'codex.usage',
           model,
           ...(model && { promptId: 'fixture-prompt', durationMs: 1500, ttftMs: 500 }),
+          ...(model && { usageDevice: device }),
           total: { totalTokens: total },
           last: {
             inputTokens: 10,
@@ -541,6 +543,11 @@ test('Codex backfills retained calls, deduplicates token notifications and resto
     assert.equal(page.totals.ttftMs, 500);
     assert.equal(page.totals.outputPerSecond, 2);
     assert.equal(page.byModel.length, 2);
+    assert.equal(page.byDevice?.find(({ device: entry }) => entry.id === device.id)?.requests, 1);
+    const filtered = log.query({ ...query, deviceId: device.id }, () => null);
+    assert.equal(filtered.totals.requests, 1);
+    assert.deepEqual(filtered.rows[0].device, device);
+    assert.equal(log.query({ ...query, deviceId: null }, () => null).totals.requests, 1);
     assert.equal(log.turnStats('s', { promptIds: ['fixture-prompt'] }).mainRequests, 1);
     assert.equal(log.query({ ...query, model: 'gpt-6.2-sol' }, () => null).rows.length, 1);
     const account = {

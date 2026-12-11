@@ -647,3 +647,38 @@ dialog:has(.file-reader) {
   width: 22px;
   height: 22px;
 }
+.file-view-tabs {
+  display: flex;
+  overflow-x: auto;
+  gap: 4px;
+  padding: 4px 6px;
+  flex: 0 0 auto;
+}
+.file-view-tab {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 5px;
+  background: var(--hover);
+  white-space: nowrap;
+}
+.file-view-tab > button:first-child {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+.file-view-tab[data-selected='true'] {
+  box-shadow: inset 0 -2px currentColor;
+}
+.file-view-tab .icon-button {
+  width: 24px;
+  height: 24px;
+}
+.file-view-tab .icon-button svg {
+  width: 13px;
+  height: 13px;
+}
+.file-code [data-file-line-target] {
+  background: color-mix(in srgb, var(--accent, #2786dc) 20%, transparent);
+}

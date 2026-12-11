@@ -14,6 +14,7 @@ export type UsageQuery = {
   from?: string;
   to?: string;
   model?: string;
+  deviceId?: string | null;
   beforeId?: number;
   offset?: number;
   limit: number;
@@ -63,12 +64,13 @@ const estimate =
 // Codex includes cache reads in inputTokens and reasoning in outputTokens.
 const codexInsert = (events: string) => `INSERT OR IGNORE INTO api_requests
   (at, session_id, model, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-   cost_usd, duration_ms, ttft_ms, prompt_id, source, request_id)
+   cost_usd, duration_ms, ttft_ms, prompt_id, source, request_id, device_id, device_name)
   SELECT ROUND(unixepoch(at, 'subsec') * 1000), session_id, COALESCE(payload ->> 'model','未记录'),
     MAX(0, (last ->> 'inputTokens') - (last ->> 'cachedInputTokens') - COALESCE(last ->> 'cacheWriteInputTokens',0)), last ->> 'outputTokens',
     last ->> 'cachedInputTokens', COALESCE(last ->> 'cacheWriteInputTokens',0), 0,
     COALESCE(payload ->> 'durationMs',0), payload ->> 'ttftMs', payload ->> 'promptId', 'codex',
-    'codex:' || COALESCE(payload ->> 'threadId',session_id) || ':' || (payload ->> '$.total.totalTokens')
+    'codex:' || COALESCE(payload ->> 'threadId',session_id) || ':' || (payload ->> '$.total.totalTokens'),
+    payload ->> '$.usageDevice.id', payload ->> '$.usageDevice.name'
   FROM (SELECT session_id, data ->> 'createdAt' AS at, data -> 'payload' AS payload,
     data -> '$.payload.last' AS last FROM ${events})
   WHERE payload ->> 'type' = 'codex.usage' AND COALESCE(payload ->> 'contextOnly', 0) = 0 AND last ->> 'totalTokens' > 0`;
@@ -120,8 +122,13 @@ export class UsageLog {
     const columns = database.prepare('PRAGMA table_info(api_requests)').all() as { name: string }[];
     if (!columns.some((column) => column.name === 'prompt_id'))
       database.exec('ALTER TABLE api_requests ADD COLUMN prompt_id TEXT');
+    if (!columns.some((column) => column.name === 'device_id'))
+      database.exec('ALTER TABLE api_requests ADD COLUMN device_id TEXT');
+    if (!columns.some((column) => column.name === 'device_name'))
+      database.exec('ALTER TABLE api_requests ADD COLUMN device_name TEXT');
     database.exec('CREATE INDEX IF NOT EXISTS api_requests_prompt ON api_requests(prompt_id)');
     database.exec('CREATE INDEX IF NOT EXISTS api_requests_session ON api_requests(session_id)');
+    database.exec('CREATE INDEX IF NOT EXISTS api_requests_device ON api_requests(device_id, at)');
     if (codex) {
       database.exec(`
         CREATE TABLE IF NOT EXISTS codex_limits(account TEXT, mins INTEGER, percent REAL, reset INTEGER, observed INTEGER, PRIMARY KEY(account, mins));
@@ -437,12 +444,21 @@ export class UsageLog {
       query.from ? Date.parse(query.from) : 0,
       query.to ? Date.parse(query.to) : Number.MAX_SAFE_INTEGER,
     ];
-    const filtered = [...conditions, ...(query.model ? ['model = ?'] : [])].join(' AND ');
-    const values = [...range, ...(query.model ? [query.model] : [])];
+    const deviceConditions =
+      query.deviceId === undefined
+        ? []
+        : [query.deviceId === null ? 'device_id IS NULL' : 'device_id = ?'];
+    const byDeviceValues = [...range, ...(query.deviceId ? [query.deviceId] : [])];
+    const filtered = [
+      ...conditions,
+      ...deviceConditions,
+      ...(query.model ? ['model = ?'] : []),
+    ].join(' AND ');
+    const values = [...byDeviceValues, ...(query.model ? [query.model] : [])];
     const rows = this.database
       .prepare(
         `SELECT id, at, session_id, model, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-        cost_usd, duration_ms, ttft_ms, source FROM api_requests
+        cost_usd, duration_ms, ttft_ms, source, device_id, device_name FROM api_requests
       WHERE ${filtered}${query.beforeId ? ' AND id < ?' : ''} ORDER BY id DESC LIMIT ? OFFSET ?`,
       )
       .all(
@@ -474,10 +490,24 @@ export class UsageLog {
     // Like the model list, the breakdown covers every model of the range, whichever one is being looked at.
     const byModel = this.database
       .prepare(
-        `SELECT model, ${totals} FROM api_requests WHERE ${conditions.join(' AND ')}
+        `SELECT model, ${totals} FROM api_requests WHERE ${[...conditions, ...deviceConditions].join(' AND ')}
         GROUP BY model ORDER BY costUsd DESC, requests DESC, model`,
       )
-      .all(...range) as Page['byModel'];
+      .all(...byDeviceValues) as Page['byModel'];
+    const byDevice = this.codex
+      ? (
+          this.database
+            .prepare(
+              `SELECT device_id AS id, MAX(device_name) AS name, ${totals}
+           FROM api_requests WHERE ${conditions.join(' AND ')}
+           GROUP BY device_id ORDER BY requests DESC, name`,
+            )
+            .all(...range) as (Omit<NonNullable<Page['byDevice']>[number], 'device'> & {
+            id: string | null;
+            name: string | null;
+          })[]
+        ).map(({ id, name, ...sums }) => ({ ...sums, device: { id, name: name ?? '未记录' } }))
+      : undefined;
     const { streamedTokens, streamedMs, ...sums } = total;
     return {
       rows: rows.slice(0, query.limit).map((row) => ({
@@ -494,6 +524,12 @@ export class UsageLog {
         durationMs: row.duration_ms as number,
         ttftMs: row.ttft_ms as number | null,
         source: row.source as string | null,
+        ...(this.codex && {
+          device: {
+            id: row.device_id as string | null,
+            name: (row.device_name as string | null) ?? '未记录',
+          },
+        }),
       })),
       hasMore: rows.length > query.limit,
       totals: {
@@ -503,6 +539,7 @@ export class UsageLog {
       // The model list ignores the model filter so the filter can be changed from any selection.
       models: byModel.map((row) => row.model).sort(),
       byModel,
+      byDevice,
       series: series.map(({ bucket: index, ...item }) => ({
         ...item,
         at: new Date(index * bucket - offset).toISOString(),

@@ -1,13 +1,16 @@
 import { CodexAccount } from '../src/codex-account.ts';
 import { runCodexChat } from '../src/codex-chat.ts';
+import { codexTerminalBridge } from '../src/codex-terminal-bridge.ts';
 import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
+import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
+import { WebSocket } from 'ws';
 // Set CODEX_CLI_TEST_BIN to the pinned CLI executable. All model traffic goes to the loopback fixture.
 test(
   'official Codex CLI config, structured replies, steering, token usage and durable resume',
@@ -264,6 +267,55 @@ test(
       assert.equal((await goal('/goal')).objective, 'finish the fixture');
       assert.equal(await goal('/goal resume', 1, 'clear'), null);
       assert.equal(await goal('/goal'), null);
+      const delivered = Promise.withResolvers();
+      const finished = Promise.withResolvers();
+      const remoteInput = randomUUID();
+      const bridge = await codexTerminalBridge({ cwd, env, file: cli, args }, (line, fromCli) => {
+        if (fromCli) return;
+        const { method, params } = JSON.parse(line);
+        if (method === 'item/started' && params.item?.clientId === remoteInput)
+          delivered.resolve(params.item);
+        if (method === 'turn/completed' && params.threadId === thread)
+          finished.resolve(params.turn.status);
+      });
+      const socket = new WebSocket(bridge.args[1], {
+        headers: { Authorization: 'Bearer ' + bridge.env.CXDT_TUI_TOKEN },
+      });
+      try {
+        await once(socket, 'open');
+        async function rpc(id, method, params) {
+          const result = new Promise((done, reject) => {
+            const read = (raw) => {
+              const frame = JSON.parse(raw.toString());
+              if (frame.id !== id) return;
+              socket.off('message', read);
+              if (frame.error) reject(Error(frame.error.message));
+              else done(frame.result);
+            };
+            socket.on('message', read);
+          });
+          socket.send(JSON.stringify({ id, method, params }));
+          return result;
+        }
+        await rpc(1, 'initialize', {
+          clientInfo: { name: 'test_tui', version: '1' },
+          capabilities: { experimentalApi: true },
+        });
+        socket.send(JSON.stringify({ method: 'initialized' }));
+        await rpc(2, 'thread/resume', { threadId: thread, excludeTurns: true });
+        const text = '! literal input from another client';
+        await bridge.request('thread/queue/add', {
+          threadId: thread,
+          clientUserMessageId: remoteInput,
+          input: [{ type: 'text', text }],
+        });
+        const item = await delivered.promise;
+        assert.ok(item.content.some((part) => part.text === text));
+        assert.equal(await finished.promise, 'completed');
+      } finally {
+        socket.terminate();
+        bridge.close();
+      }
     } finally {
       server.closeAllConnections();
       server.close();

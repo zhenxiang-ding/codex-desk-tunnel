@@ -45,6 +45,8 @@ export function next(result) {
       return `这一轮已结束，Claude 启动的后台任务还在运行，结束后它会自动接着做：cxdt wait ${id} 等到那时。`;
     case 'running':
       return `还在运行：cxdt wait ${id} 接着等，cxdt status ${id} 看进度，cxdt tell ${id} "补充" 追加指示。`;
+    case 'awaiting_terminal':
+      return '请在 Codex 终端完成当前确认，再运行 cxdt wait 查看结果。';
     case 'failed':
       return `运行失败${result.errors?.length ? `：${result.errors.join('；')}` : '。'}`;
     case 'cancelled':
@@ -282,20 +284,27 @@ export async function status(context, values, ref) {
   return stop ? exitOf(stop.state) : EXIT.done;
 }
 
-// `cxdt tell <ID> "…"`: a message to the session. While Claude works it joins the turn under way, which is how
-// a run is steered; otherwise it starts the next turn.
+// `cxdt tell <ID> "…"`: send a message through the session's native input transport.
 export async function tell(context, values, ref, text) {
   if (!text.trim()) throw said('要写追加的内容：cxdt tell <会话> "内容"。');
   let { service, session } = await opened(context, ref, true);
   // Whether it joins a turn under way, as the session was before it was sent.
   const running = !!session.activeRun;
+  const queued = running && service.accountProvider === 'codex';
   service = await context.keep(service, session);
   await service.request({ type: 'message.send', sessionId: session.id, text: text.trim() });
   await context.release(service);
   if (values.json)
-    context.out(JSON.stringify({ session_id: session.id, sent: true, joined: running }));
+    context.out(
+      JSON.stringify({
+        session_id: session.id,
+        sent: true,
+        joined: running && !queued,
+        ...(queued && { queued: true }),
+      }),
+    );
   context.err(
-    `${running ? '已追加到正在进行的这一轮。' : '已发出。'}cxdt wait ${short(session.id)} 等结果。${running || context.carried(session) ? '' : `\n${UNCARRIED}`}`,
+    `${queued ? '已提交到 Codex 队列。' : running ? '已追加到正在进行的这一轮。' : '已发出。'}cxdt wait ${short(session.id)} 等结果。${running || context.carried(session) ? '' : `\n${UNCARRIED}`}`,
   );
   return EXIT.done;
 }
@@ -305,7 +314,8 @@ export async function tell(context, values, ref, text) {
 export async function wait(context, values, ref) {
   let { service, session } = await opened(context, ref, true);
   const run = session.activeRun;
-  if (run?.surface === 'terminal') throw said('这个会话在 cxdt 终端里打开着，在那里继续。');
+  if (run?.surface === 'terminal' && service.accountProvider !== 'codex')
+    throw said('这个会话在 cxdt 终端里打开着，在那里继续。');
   service = await context.keep(service, session);
   return await await_(context, service, session, undefined, {
     format: formatOf(values),

@@ -55,8 +55,34 @@ export class CodexItems {
   private tools = new Set<string>();
   private outputLengths = new Map<string, number>();
   private emit: (payload: EventPayload) => void;
-  constructor(emit: (payload: EventPayload) => void) {
+  readonly activity: { shells: Set<string>; agents: Set<string> };
+  constructor(
+    emit: (payload: EventPayload) => void,
+    activity = { shells: new Set<string>(), agents: new Set<string>() },
+  ) {
     this.emit = emit;
+    this.activity = activity;
+  }
+  private trackActivity(item: CodexItem, done: boolean) {
+    const { shells, agents } = this.activity;
+    const before = [shells.size, agents.size];
+    if (item.type === 'commandExecution') {
+      if (item.status === 'inProgress' || (!done && !item.status)) shells.add(item.id);
+      else shells.delete(item.id);
+    }
+    if (
+      item.type === 'collabAgentToolCall' &&
+      item.agentsStates &&
+      typeof item.agentsStates === 'object'
+    ) {
+      for (const [threadId, value] of Object.entries(item.agentsStates)) {
+        const { status } = (value ?? {}) as { status?: string };
+        if (status === 'pendingInit' || status === 'running') agents.add(threadId);
+        else if (status) agents.delete(threadId);
+      }
+    }
+    if (before[0] !== shells.size || before[1] !== agents.size)
+      this.emit({ type: 'codex.activity', shells: shells.size, agents: agents.size });
   }
   delta(id: string, type: 'text.delta' | 'thinking.delta', value: string) {
     if (!value) return;
@@ -84,6 +110,7 @@ export class CodexItems {
     chunks(value, (text) => this.emit({ type: 'tool.output', toolId: id, stream: 'stdout', text }));
   }
   item(i: CodexItem, done: boolean) {
+    this.trackActivity(i, done);
     if (['agentMessage', 'plan', 'reasoning'].includes(i.type)) {
       if (done) {
         const whole = (i.type === 'reasoning' ? i.summary?.join('\n') : i.text) ?? '';

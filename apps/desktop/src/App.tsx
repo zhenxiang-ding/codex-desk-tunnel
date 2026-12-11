@@ -11,6 +11,8 @@ import {
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
 import { flushSync } from 'react-dom';
 import {
+  Bell,
+  BellOff,
   CircleHelp,
   Download,
   FileDown,
@@ -71,6 +73,10 @@ import type { FilePlace } from './files.ts';
 import type { ConnectionForm } from './LoginPage.tsx';
 import type { SignInReport } from './Launcher.tsx';
 import { exportSession } from './exportSession.ts';
+import ExportDialog from './ExportDialog.tsx';
+import SyncInstructionsDialog from './SyncInstructionsDialog.tsx';
+import type { Side } from './instructionsSync.ts';
+import type { LinkHost } from './links.ts';
 import { useShared } from './shared.ts';
 import { useNotifications } from './notifications.ts';
 import { isInside, isNewer, pathKey, projectName } from './paths.ts';
@@ -286,6 +292,8 @@ export function App({
   const [createOpen, setCreateOpen] = useState(false);
   const [deleteSession, setDeleteSession] = useState<Session | null>(null);
   const [renameSession, setRenameSession] = useState<Session | null>(null);
+  const [exporting, setExporting] = useState<Session | null>(null);
+  const [syncing, setSyncing] = useState<{ computer: Side; server: Side } | null>(null);
   const [renameProject, setRenameProject] = useState<Project | null>(null);
   const [repointProject, setRepointProject] = useState<string | null>(null);
 
@@ -373,6 +381,18 @@ export function App({
     () => filePlaces(state.device, state.devices, state.files),
     [state.device, state.devices, state.files],
   );
+  const fileHosts = useMemo(() => {
+    const hosts = new Map<string, LinkHost>();
+    if (state.files?.server) hosts.set('server', { id: 'server', name: '服务端', windows: false });
+    for (const device of state.devices) {
+      const target = device.id === state.device?.id ? 'local' : device.id;
+      if (!device.host || !filesPlaces.some((entry) => entry.id === target)) continue;
+      const info = { id: device.id, name: device.name, windows: platformOf(device) === 'win32' };
+      hosts.set(device.host, info);
+      for (const shell of device.shells ?? []) hosts.set(`${device.host}-${shell}`, info);
+    }
+    return hosts;
+  }, [filesPlaces, state.device?.id, state.devices, state.files?.server]);
   const selectedForFiles = selected;
   const filesStart = useCallback(
     (where: FilePlace) =>
@@ -393,11 +413,17 @@ export function App({
   const [filesRequest, setFilesRequest] = useState<{
     place: string;
     path: string;
+    line?: number;
     at: number;
   } | null>(null);
-  const openInFiles = (path: string, here: boolean) => {
-    const device = selected?.device;
-    const placeId = here ? 'local' : device?.id === serverDevice ? 'server' : device?.id;
+  const openInFiles = (path: string, here: boolean, line?: number, deviceId?: string) => {
+    const device = deviceId ? state.devices.find(({ id }) => id === deviceId) : selected?.device;
+    const placeId =
+      deviceId === 'server' || (!here && device?.id && device.id === serverDevice)
+        ? 'server'
+        : here || (deviceId && deviceId === state.device?.id)
+          ? 'local'
+          : device?.id;
     if (!placeId || !filesPlaces.some((entry) => entry.id === placeId)) {
       setError('这个路径所在的电脑现在不在线，文件面板打不开它。');
       return;
@@ -407,9 +433,31 @@ export function App({
     setFilesRequest({
       place: placeId,
       path: placeId === 'local' || placeId === 'server' ? path : sftpPath(path, platformOf(device)),
+      line,
       at: Date.now(),
     });
   };
+  function syncSides(session: Session) {
+    const device = session.device;
+    if (!window.desktop?.files || !state.files?.server || (device && device.id === serverDevice))
+      return null;
+    const local = !device || device.id === state.device?.id;
+    const target = local ? 'local' : device.id;
+    const place = filesPlaces.find((entry) => entry.id === target);
+    if (!place) return null;
+    return {
+      computer: {
+        target,
+        root: local ? session.projectPath : sftpPath(session.projectPath, platformOf(device)),
+        style: place.style,
+      },
+      server: {
+        target: 'server',
+        root: `${state.files.dataDir}/codex/${session.id}`,
+        style: 'posix' as const,
+      },
+    };
+  }
   function resizeFiles(event: ReactPointerEvent<HTMLDivElement>) {
     const startX = event.clientX;
     const startWidth = filesShownWidth;
@@ -489,7 +537,11 @@ export function App({
   // A run is that of the computer its session is on, whichever window of whichever computer started it; any
   // of them answers and stops it while that computer can be reached.
   const ownsRun = !!selected?.activeRun && (!away || remote);
-  // A native run accepts follow-up messages from wherever it can be worked on; a terminal takes them itself.
+  const terminalChat = !!(
+    state.codexTerminalChat &&
+    selected?.activeRun?.surface === 'terminal' &&
+    !selected.activeRun.codexCommand
+  );
   const inputDisabled =
     !connected ||
     busy ||
@@ -497,7 +549,8 @@ export function App({
     (codexMode &&
       (state.account?.loggedIn === false ||
         (!!selected?.activeRun && (!state.service || isNewer('0.1.19', state.service))))) ||
-    selected?.activeRun?.surface === 'terminal' ||
+    (selected?.activeRun?.surface === 'terminal' &&
+      (!terminalChat || selected.activeRun.activity === 'waiting')) ||
     (!!selected?.activeRun && (!nativeMode || !ownsRun)) ||
     refreshing;
   const draft = selected ? (drafts[selected.id] ?? '') : '';
@@ -1245,6 +1298,7 @@ export function App({
     });
   }
   function sessionMenu(session: Session): MenuItem[] {
+    const sides = codexMode ? syncSides(session) : null;
     const idle = connected && !busy;
     const pinned = prefs.pinnedSessions.includes(session.id);
     return [
@@ -1283,12 +1337,35 @@ export function App({
         label: '导出 Markdown',
         icon: <FileDown />,
         disabled: !connected,
-        run: () => {
-          void act(async () => {
-            await exportSession(client, session);
-          });
-        },
+        run: () => setExporting(session),
       },
+      ...(sides
+        ? [
+            {
+              label: '同步项目说明与技能…',
+              icon: <FolderSymlink />,
+              disabled: !connected || !!session.activeRun,
+              run: () => setSyncing(sides),
+            },
+          ]
+        : []),
+      ...(state.sessionMute
+        ? [
+            {
+              label: session.muted ? '取消会话免打扰' : '会话免打扰',
+              icon: session.muted ? <Bell /> : <BellOff />,
+              disabled: !connected,
+              run: () =>
+                void act(async () => {
+                  await client.request({
+                    type: 'session.mute',
+                    sessionId: session.id,
+                    muted: !session.muted,
+                  });
+                }),
+            },
+          ]
+        : []),
       {
         label: '重新同步',
         icon: <RefreshCw />,
@@ -1650,11 +1727,7 @@ export function App({
           label: '导出会话…',
           disabled: !selected || !connected,
           separated: true,
-          run: () => {
-            void act(async () => {
-              await exportSession(client, selected!);
-            });
-          },
+          run: () => setExporting(selected ?? null),
         },
         { label: browser ? '退出登录' : '断开连接', separated: true, run: disconnect },
         ...(window.desktop ? [{ label: '退出', run: () => void window.desktop!.quit() }] : []),
@@ -2032,6 +2105,20 @@ export function App({
             )}
             <Conversation
               openInFiles={filesAvailable ? openInFiles : undefined}
+              fileHosts={fileHosts}
+              takeOverTerminal={
+                terminalChat && selected?.activeRun?.activity === 'idle'
+                  ? () =>
+                      void act(async () => {
+                        await client.request({
+                          type: 'terminal.takeover',
+                          sessionId: selected.id,
+                          terminalId: selected.activeRun!.id,
+                        });
+                      })
+                  : undefined
+              }
+              terminalChat={terminalChat}
               findRequest={findRequest}
               session={selected}
               here={!!selected && onThis(selected)}
@@ -2275,10 +2362,7 @@ export function App({
                     else setRenameSession(selected);
                   } else if (name === 'usage') open('settings', 'account');
                   else if (name === 'config') open('settings', 'claude');
-                  else if (name === 'export')
-                    void act(async () => {
-                      await exportSession(client, selected);
-                    });
+                  else if (name === 'export') setExporting(selected);
                   else if (name === 'new')
                     void (away && selected.device
                       ? createElsewhere(selected.device.id, selected.projectPath)
@@ -2304,6 +2388,7 @@ export function App({
                 canRefreshModels={!state.sessions.some((session) => session.activeRun)}
                 ownsRun={ownsRun}
                 inputDisabled={inputDisabled}
+                terminalChat={terminalChat}
                 controlsDisabled={controlsDisabled}
                 slashOpen={slashOpen}
                 setSlashOpen={setSlashOpen}
@@ -2516,6 +2601,18 @@ export function App({
           </div>
         </Modal>
       )}
+      {exporting && (
+        <ExportDialog
+          session={exporting}
+          close={() => setExporting(null)}
+          save={(options) =>
+            act(async () => {
+              await exportSession(client, exporting, options);
+            })
+          }
+        />
+      )}
+      {syncing && <SyncInstructionsDialog {...syncing} close={() => setSyncing(null)} />}
       {deleteSession && (
         <DeleteSessionDialog
           session={deleteSession}

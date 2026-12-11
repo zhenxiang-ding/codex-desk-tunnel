@@ -1,10 +1,11 @@
 import { z } from 'zod';
 import { webCommandSchemas, webSettingsStateSchema, webTotpSetupSchema } from './web.ts';
 import { webCertificateStateSchema } from './web-certificate.ts';
+import { bgCommandSchemas, bgMessageSchemas, bgServiceSummarySchema } from './bg.ts';
 export * from './web.ts';
 export * from './web-certificate.ts';
 
-export const PROTOCOL_VERSION = 38;
+export const PROTOCOL_VERSION = 39;
 export const codexGoalSchema = z.object({
   objective: z.string(),
   status: z.enum(['active', 'paused', 'blocked', 'usageLimited', 'budgetLimited', 'complete']),
@@ -44,6 +45,7 @@ export const PROTOCOL_HISTORY: Readonly<Record<string, number>> = {
   '0.1.9': 36,
   '0.1.11': 37,
   '0.1.13': 38,
+  '0.1.28': 39,
   '0.2.4': 10,
   '0.2.6': 11,
   '0.2.9': 12,
@@ -71,17 +73,19 @@ export const protocolForRelease = (version: string) =>
   )?.[1];
 // Ready, history and update frames from these Codex releases are compatible with this desktop.
 export const compatibleDesktopProtocol = (version?: string | null) =>
-  version === '0.1.9' || version === '0.1.10'
-    ? 36
-    : version === '0.1.8'
-      ? 35
-      : version === '0.1.7'
-        ? 34
-        : version === '0.1.6'
-          ? 33
-          : version && /^0\.1\.[345]$/.test(version)
-            ? 32
-            : undefined;
+  version && /^0\.1\.(?:1[3-9]|2[0-7])$/.test(version)
+    ? 38
+    : version === '0.1.9' || version === '0.1.10'
+      ? 36
+      : version === '0.1.8'
+        ? 35
+        : version === '0.1.7'
+          ? 34
+          : version === '0.1.6'
+            ? 33
+            : version && /^0\.1\.[345]$/.test(version)
+              ? 32
+              : undefined;
 export const MAX_FRAME_BYTES = 256 * 1024;
 // The longest global instructions edited here, in characters; it keeps a frame of them within MAX_FRAME_BYTES.
 export const INSTRUCTIONS_LIMIT = 64_000;
@@ -427,6 +431,7 @@ export const usageSummarySchema = z.object({
     }),
   ),
 });
+const usageDevice = z.object({ id: id.nullable(), name: z.string().max(120) });
 export const usagePageSchema = z.object({
   rows: z.array(
     z.object({
@@ -443,6 +448,7 @@ export const usagePageSchema = z.object({
       durationMs: z.number().nonnegative(),
       ttftMs: z.number().nonnegative().nullable(),
       source: z.string().nullable(),
+      device: usageDevice.optional(),
     }),
   ),
   hasMore: z.boolean(),
@@ -455,6 +461,7 @@ export const usagePageSchema = z.object({
   models: z.array(z.string()),
   // Every model of the time range, whatever the model filter, the costliest first.
   byModel: z.array(z.object({ model: z.string(), ...usageTotals })),
+  byDevice: z.array(z.object({ device: usageDevice, ...usageTotals })).optional(),
   series: z.array(
     z.object({
       at: timestamp,
@@ -493,7 +500,23 @@ const toolSchema = z.object({
   input: z.string(),
   target: z.enum(['Windows (simulation)', 'Windows', 'Linux']),
 });
+export const codexPlanStepsSchema = z
+  .array(
+    z.object({
+      step: z.string().min(1).max(2000),
+      status: z.enum(['pending', 'inProgress', 'completed']),
+    }),
+  )
+  .max(100);
+export type CodexPlanSteps = z.infer<typeof codexPlanStepsSchema>;
+
 export const eventPayloadSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('codex.plan'), steps: codexPlanStepsSchema }),
+  z.object({
+    type: z.literal('codex.activity'),
+    shells: z.number().int().nonnegative(),
+    agents: z.number().int().nonnegative(),
+  }),
   z.object({
     type: z.literal('message.user'),
     messageId: id,
@@ -583,6 +606,7 @@ export const eventPayloadSchema = z.discriminatedUnion('type', [
     ttftMs: z.number().nonnegative().optional(),
     model: z.string().optional(),
     threadId: z.string().optional(),
+    usageDevice: usageDevice.optional(),
     total: codexTokensSchema,
     last: codexTokensSchema,
     window: z.number().int().positive().nullable(),
@@ -726,6 +750,7 @@ export const sessionSchema = z.object({
   id,
   title: z.string().min(1).max(120),
   autoTitle: z.boolean().default(false),
+  muted: z.boolean().optional(),
   projectPath: z.string().min(1).max(2048),
   // The computer the project directory is on, and so where the session's runs and commands are, whichever of
   // the user's computers sends its messages. A session from before 0.2.11 has none until a computer sends it one.
@@ -842,6 +867,7 @@ export const serviceUpdateSchema = z.object({
 export type ServiceUpdate = z.infer<typeof serviceUpdateSchema>;
 const request = { requestId: id };
 export const commandSchema = z.discriminatedUnion('type', [
+  ...bgCommandSchemas,
   ...webCommandSchemas,
   z
     .object({
@@ -1020,6 +1046,7 @@ export const commandSchema = z.discriminatedUnion('type', [
       from: timestamp.optional(),
       to: timestamp.optional(),
       model: z.string().min(1).max(200).optional(),
+      deviceId: id.nullable().optional(),
       beforeId: z.number().int().positive().optional(),
       // Rows to skip from the newest, for a page of a range whose end is fixed.
       offset: z.number().int().min(0).max(10_000_000).optional(),
@@ -1030,6 +1057,9 @@ export const commandSchema = z.discriminatedUnion('type', [
     })
     .strict(),
   z.object({ type: z.literal('session.delete'), ...request, sessionId: id }).strict(),
+  z
+    .object({ type: z.literal('session.mute'), ...request, sessionId: id, muted: z.boolean() })
+    .strict(),
   z
     .object({
       type: z.literal('session.rename'),
@@ -1150,6 +1180,14 @@ export const commandSchema = z.discriminatedUnion('type', [
     .strict(),
   z
     .object({
+      type: z.literal('terminal.takeover'),
+      ...request,
+      sessionId: id,
+      terminalId: id,
+    })
+    .strict(),
+  z
+    .object({
       type: z.literal('session.subscribe'),
       ...request,
       sessionId: id,
@@ -1253,6 +1291,68 @@ export const terminalControlSchema = z.discriminatedUnion('type', [
 ]);
 export type TerminalControl = z.infer<typeof terminalControlSchema>;
 const tunnelSecret = z.string().min(32).max(128);
+const networkPort = z.number().int().min(1).max(65535);
+const mcpForwardSchema = z
+  .object({
+    name: z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,39}$/),
+    path: z
+      .string()
+      .regex(/^\/[a-zA-Z0-9_./-]*$/)
+      .max(128),
+  })
+  .strict();
+export const localForwardSchema = z.union([
+  z
+    .object({
+      id,
+      port: networkPort,
+      host: z
+        .string()
+        .regex(/^[a-zA-Z0-9_.:-]+$/)
+        .max(253),
+      targetPort: networkPort,
+      mcp: mcpForwardSchema.optional(),
+    })
+    .strict(),
+  z
+    .object({
+      id,
+      port: networkPort,
+      mcp: mcpForwardSchema,
+      stdio: z
+        .object({
+          command: z.string().trim().min(1).max(2048),
+          args: z.array(z.string().max(8192)).max(128),
+          cwd: z.string().min(1).max(2048).optional(),
+        })
+        .strict(),
+    })
+    .strict(),
+]);
+export type LocalForward = z.infer<typeof localForwardSchema>;
+export const forwardOfferSchema = z
+  .object({
+    type: z.literal('forward.offer'),
+    forwards: z
+      .array(z.object({ id, port: networkPort, mcp: mcpForwardSchema.optional() }).strict())
+      .max(32),
+  })
+  .strict();
+export type ForwardOffer = z.infer<typeof forwardOfferSchema>;
+export const forwardStateSchema = z.object({
+  id,
+  port: networkPort,
+  ready: z.boolean(),
+  error: z.string().optional(),
+});
+export type ForwardState = z.infer<typeof forwardStateSchema>;
+export const tunnelCarrierSchema = z
+  .object({
+    type: z.literal('tunnel.carrier'),
+    connectionId: id,
+    secret: tunnelSecret,
+  })
+  .strict();
 export const authSchema = z
   .object({
     type: z.literal('auth'),
@@ -1280,6 +1380,7 @@ export const historyControlSchema = z
   })
   .strict();
 export const serverMessageSchema = z.discriminatedUnion('type', [
+  ...bgMessageSchemas,
   z.object({
     type: z.literal('session.history.part'),
     requestId: id,
@@ -1308,6 +1409,8 @@ export const serverMessageSchema = z.discriminatedUnion('type', [
     adapter: z.enum(['simulation', 'claude-code']),
     accountProvider: z.literal('codex').optional(),
     codexSteer: z.literal(true).optional(),
+    codexTerminalChat: z.literal(true).optional(),
+    sessionMute: z.literal(true).optional(),
     model: z.string().optional(),
     // The service's own release version, and where it stands against the published releases if it follows them.
     version: versionSchema,
@@ -1476,6 +1579,8 @@ export const serverMessageSchema = z.discriminatedUnion('type', [
     devices: z.array(
       deviceSchema.extend({
         ready: z.boolean(),
+        bg: z.array(bgServiceSummarySchema).optional(),
+        host: z.string().max(64).optional(),
         server: z.literal(true).optional(),
         // The shells the computer runs scripts in, and the one its user prefers, if any; none for the service.
         shells: z.array(deviceShellSchema).optional(),
@@ -1487,7 +1592,13 @@ export const serverMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('projects'), projects: z.array(projectSchema) }),
   // The execution channel runs over connections the device opens to this same address. `secret` signs them
   // in; it belongs to this connection alone and ends with it.
-  z.object({ type: z.literal('tunnel.offer'), connectionId: id, secret: tunnelSecret }),
+  z.object({
+    type: z.literal('tunnel.offer'),
+    connectionId: id,
+    secret: tunnelSecret,
+    http2: z.literal(true).optional(),
+  }),
+  z.object({ type: z.literal('forward.state'), forwards: z.array(forwardStateSchema) }),
   // An SSH connection is waiting on the service: the device opens one connection for it and attaches it.
   z.object({ type: z.literal('tunnel.open'), connectionId: id, channelId: id }),
   z.object({ type: z.literal('tunnel.ready'), connectionId: id }),
@@ -1534,3 +1645,4 @@ export const tunnelCredentialsSchema = z
   })
   .strict();
 export type TunnelCredentials = z.infer<typeof tunnelCredentialsSchema>;
+export * from './bg.ts';

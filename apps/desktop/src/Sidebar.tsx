@@ -1,6 +1,8 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
+  Bell,
+  BellOff,
   ChevronDown,
   ChevronRight,
   Ellipsis,
@@ -19,7 +21,7 @@ import type { ConnectedDevice } from './client.ts';
 import NoticeBell from './NoticeBell.tsx';
 import type { Notifications } from './notifications.ts';
 import { ago, pathKey, projectName } from './paths.ts';
-import { setPrefs, toggled, usePrefs } from './prefs.ts';
+import { setPrefs, toggleQuietDevice, toggled, usePrefs } from './prefs.ts';
 import { IconButton } from './ui.tsx';
 import { terminalState } from './RunStatus.tsx';
 import type { MenuPosition } from './ui.tsx';
@@ -281,6 +283,11 @@ export default function Sidebar({
       >
         <button type="button" className="session-select" onClick={() => select(session.id)}>
           <strong>{session.title}</strong>
+          {session.muted && (
+            <span title="会话免打扰" aria-label="会话免打扰">
+              <BellOff size={12} />
+            </span>
+          )}
           {session.activeRun && (
             <span className={`running-dot${breathing(session.activeRun) ? ' breathing' : ''}`} />
           )}
@@ -464,6 +471,16 @@ export default function Sidebar({
                       <span className={`device-state${device.online ? ' online' : ''}`}>
                         {device.online ? '在线' : '离线'}
                       </span>
+                      <IconButton
+                        title={
+                          prefs.notify.quietDevices.includes(id)
+                            ? `恢复提醒 · ${device.name}`
+                            : `在此客户端静音 · ${device.name}`
+                        }
+                        onClick={() => toggleQuietDevice(id)}
+                      >
+                        {prefs.notify.quietDevices.includes(id) ? <BellOff /> : <Bell />}
+                      </IconButton>
                     </div>
                     {open(id) &&
                       projects.map(([path, { project, sessions: members }]) => {

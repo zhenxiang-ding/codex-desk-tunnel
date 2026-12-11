@@ -221,6 +221,15 @@ declare global {
         waits?: { connect: number; ssh: number; ready: number };
       }) => Promise<{ url: string }>;
       disconnectProxy: () => Promise<void>;
+      forwards: () => Promise<{
+        rules: import('@cc-desk-tunnel/protocol').LocalForward[];
+        state: import('@cc-desk-tunnel/protocol').ForwardState[];
+        supported: boolean;
+      }>;
+      saveForwards: (
+        rules: import('@cc-desk-tunnel/protocol').LocalForward[],
+      ) => ReturnType<NonNullable<Window['desktop']>['forwards']>;
+      backgroundPermission: (enabled?: boolean) => Promise<boolean>;
       onProxyClosed: (callback: () => void) => () => void;
     };
   }

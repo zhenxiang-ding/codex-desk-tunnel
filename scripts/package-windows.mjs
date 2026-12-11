@@ -20,7 +20,7 @@ for (const file of ['openssh/sshd.exe', 'openssh/ssh-keygen.exe', 'pwsh/pwsh.exe
 }
 await stageDesktop(root, app, {
   description: 'Codex Desk Tunnel client for remote Codex CLI sessions',
-  files: ['prepare-ssh.ps1', 'component-host.ps1'],
+  files: ['prepare-ssh.ps1', 'component-host.ps1', 'bg-host.ps1', 'job-object.ps1'],
 });
 // cxdt comes with the client, as its own package has it: the same cxdt.mjs, Node and launchers, with the OpenSSH and
 // PowerShell of this package as the components of its SSH service (apps/cli/src/runtime.mjs). The installer puts its

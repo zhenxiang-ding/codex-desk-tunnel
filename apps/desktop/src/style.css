@@ -4768,3 +4768,65 @@ dialog:has(.codex-terminal) {
 .codex-skills small {
   display: block;
 }
+.codex-task-checklist {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 0.9em;
+}
+.codex-task-checklist summary {
+  cursor: pointer;
+}
+.codex-task-checklist ol {
+  list-style: none;
+  padding: 0;
+  margin: 6px 0;
+  max-height: 160px;
+  overflow: auto;
+}
+.codex-task-checklist li {
+  display: flex;
+  align-items: start;
+  gap: 8px;
+  margin: 4px 0;
+}
+.codex-task-checklist li svg {
+  width: 14px;
+  height: 14px;
+}
+.instructions-sync-list {
+  padding-inline-start: 22px;
+  max-height: 240px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.bg-service-log {
+  overflow: auto;
+  max-height: 45vh;
+  padding: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--line);
+}
+.background-activity {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-block: 4px;
+}
+.background-activity span {
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--activity-color, currentColor) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--activity-color, currentColor) 45%, transparent);
+  font-size: 0.82em;
+}
+.background-activity [data-kind='shell'] {
+  --activity-color: #418bd2;
+}
+.background-activity [data-kind='agent'] {
+  --activity-color: #9868d8;
+}
+.background-activity [data-kind='service'] {
+  --activity-color: #35965d;
+}

@@ -27,3 +27,5 @@ npm dependencies are listed in package-lock.json and keep their own licenses.
 Codex Desk Tunnel is based on CC Desk Tunnel by sun168567 and its contributors.
 Upstream project: https://github.com/sun168567/cc-desk-tunnel
 The Codex adaptation adds a Codex CLI runtime and terminal integration.
+The device-held background service manager and its Windows process host are
+adapted from CC Desk Tunnel 0.3.28 under the Apache License, Version 2.0.

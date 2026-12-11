@@ -61,6 +61,7 @@ export default function UsagePanel({
   const [customFrom, setCustomFrom] = useState(() => localInput(new Date(Date.now() - 24 * hour)));
   const [customTo, setCustomTo] = useState(() => localInput(new Date()));
   const [model, setModel] = useState('');
+  const [device, setDevice] = useState('');
   const [measure, setMeasure] = useState<Measure>('costUsd');
   const [page, setPage] = useState<UsagePage | null>(null);
   // Which page of the records is shown, from the newest.
@@ -108,6 +109,7 @@ export default function UsagePanel({
           from: new Date(range.from).toISOString(),
           to: new Date(range.to).toISOString(),
           ...(model && { model }),
+          ...(device && { deviceId: device === 'unrecorded' ? null : device }),
           offset: index * pageSize,
           limit: pageSize,
           bucketMinutes: range.bucketMinutes,
@@ -123,7 +125,7 @@ export default function UsagePanel({
         if (number === requestNumber.current) setLoading(false);
       }
     },
-    [client, range, model],
+    [client, range, model, device],
   );
   useEffect(() => {
     void load(0);
@@ -220,6 +222,20 @@ export default function UsagePanel({
               </option>
             ))}
           </select>
+          {!!page?.byDevice && (
+            <select
+              aria-label="电脑"
+              value={device}
+              onChange={(event) => setDevice(event.target.value)}
+            >
+              <option value="">全部电脑</option>
+              {page.byDevice.map(({ device: entry }) => (
+                <option key={entry.id ?? 'unrecorded'} value={entry.id ?? 'unrecorded'}>
+                  {entry.name}
+                </option>
+              ))}
+            </select>
+          )}
           {preset === 'custom' && (
             <div className="usage-custom">
               <input
@@ -362,6 +378,19 @@ export default function UsagePanel({
         {page && page.byModel.length > 0 && (
           <ModelBreakdown codex={codex} models={page.byModel} tokens={tokens} dollars={dollars} />
         )}
+        {!!page?.byDevice?.length && (
+          <details className="usage-device-summary">
+            <summary>按电脑统计</summary>
+            <ul>
+              {page.byDevice.map(({ device: entry, requests, inputTokens, outputTokens }) => (
+                <li key={entry.id ?? 'unrecorded'}>
+                  {entry.name} · {requests.toLocaleString()} 次 ·{' '}
+                  {tokens(inputTokens + outputTokens)} tokens
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
         <div className="usage-table usage-log">
           <h2 className="usage-section">调用记录</h2>
           <table>
@@ -369,6 +398,7 @@ export default function UsagePanel({
               <tr>
                 <th>时间</th>
                 <th>会话</th>
+                {page?.byDevice && <th>电脑</th>}
                 <th>模型</th>
                 <th>输入</th>
                 <th>输出</th>
@@ -401,6 +431,7 @@ export default function UsagePanel({
                     <td title={row.sessionTitle ?? row.sessionId ?? undefined}>
                       {row.sessionTitle ?? (row.source && row.source !== 'sdk' ? row.source : '—')}
                     </td>
+                    {page.byDevice && <td>{row.device?.name ?? '未记录'}</td>}
                     <td>{row.model}</td>
                     <td>{row.inputTokens.toLocaleString()}</td>
                     <td>{row.outputTokens.toLocaleString()}</td>

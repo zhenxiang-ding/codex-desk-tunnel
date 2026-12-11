@@ -34,6 +34,8 @@ import { slashCommands } from './commands.ts';
 import { CodexToolbar, approvalLabels } from './CodexToolbar.tsx';
 import type { ProxyClient } from './client.ts';
 import ProjectBranch from './ProjectBranch.tsx';
+import TaskChecklist from './TaskChecklist.tsx';
+import BackgroundActivity, { activityCounts } from './BackgroundActivity.tsx';
 import ComposerControls from './ComposerControls.tsx';
 import MessageInput, { messageLimit } from './MessageInput.tsx';
 import type { MessageInputHandle } from './MessageInput.tsx';
@@ -62,6 +64,7 @@ export default function Composer({
   canRefreshModels,
   ownsRun,
   inputDisabled,
+  terminalChat,
   controlsDisabled,
   slashOpen,
   setSlashOpen,
@@ -114,6 +117,7 @@ export default function Composer({
   canRefreshModels: boolean;
   ownsRun: boolean;
   inputDisabled: boolean;
+  terminalChat?: boolean;
   controlsDisabled: boolean;
   slashOpen: boolean;
   setSlashOpen: (open: boolean) => void;
@@ -238,6 +242,20 @@ export default function Composer({
   const notice = client.state.events[session.id]?.findLast(
     ({ payload }) => payload.type === 'native.notice' && payload.codexGoal !== undefined,
   )?.payload;
+  const plan = session.activeRun
+    ? client.state.events[session.id]?.findLast(
+        (event) => event.runId === session.activeRun?.id && event.payload.type === 'codex.plan',
+      )?.payload
+    : undefined;
+  const activity = activityCounts(client.state.events[session.id] ?? [], session.activeRun?.id);
+  const services = client.state.devices.reduce(
+    (count, device) =>
+      count +
+      (device.bg?.filter(
+        (service) => service.state === 'running' && service.session?.id === session.id,
+      ).length ?? 0),
+    0,
+  );
   const goal =
     session.codexGoal !== undefined
       ? session.codexGoal
@@ -478,6 +496,10 @@ export default function Composer({
     }
     if (tooLong || (inputDisabled && !(goalDuringRun && parseCodexCommand(draft)?.name === 'goal')))
       return;
+    if (terminalChat && parseCodexCommand(draft)) {
+      setSlashError('请在终端中执行斜杠命令，或接管会话后再执行。');
+      return;
+    }
     const command = followUp && parseCodexCommand(draft);
     if (command && command.name !== 'goal') {
       setSlashError('请在当前运行结束后执行此命令。');
@@ -668,6 +690,8 @@ export default function Composer({
           ))}
         </div>
       )}
+      {plan?.type === 'codex.plan' && plan.steps.length > 0 && <TaskChecklist steps={plan.steps} />}
+      <BackgroundActivity counts={activity} services={services} />
       <div className="composer-context">
         <button
           type="button"
@@ -720,7 +744,11 @@ export default function Composer({
             session.activeRun?.codexCommand
               ? '继续对话，或展开命令操作'
               : session.activeRun?.surface === 'terminal'
-                ? '会话在终端中打开，结束终端后可以在这里接着聊'
+                ? terminalChat
+                  ? session.activeRun.activity === 'waiting'
+                    ? '请先在终端完成当前确认'
+                    : '发送消息到 Codex 终端…'
+                  : '会话在终端中打开，结束终端后可以在这里接着聊'
                 : '随心输入…'
           }
           value={draft}

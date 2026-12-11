@@ -144,12 +144,26 @@ export class Follow {
         // Without a message of its own, what is followed begins at the latest one.
         if (!this.since || (!this.started && payload.messageId === this.since)) {
           this.started = true;
+          this.messageId = payload.messageId;
+          this.awaitingDelivery = !!payload.queuedFollowUp;
+          this.deliveryFailed = false;
           this.texts.clear();
           this.errors = [];
         }
         break;
+      case 'message.delivery':
+        if (payload.messageId === this.messageId && this.awaitingDelivery) {
+          if (payload.status === 'received') {
+            this.awaitingDelivery = false;
+            this.texts.clear();
+          } else if (payload.status === 'not_sent' || payload.status === 'unconfirmed') {
+            this.deliveryFailed = true;
+            this.errors.push(payload.status === 'not_sent' ? '消息未送达。' : '无法确认消息送达。');
+          }
+        }
+        break;
       case 'text.delta':
-        if (this.started)
+        if (this.started && !this.awaitingDelivery)
           this.texts.set(
             payload.messageId,
             (this.texts.get(payload.messageId) ?? '') + payload.text,
@@ -199,6 +213,12 @@ export class Follow {
   // service last said it, which tells a run that ended from one whose end is not in the page read.
   stopped(activeRun) {
     if (!this.started) return undefined;
+    if (this.deliveryFailed) return { state: 'failed' };
+    if (activeRun?.surface === 'terminal' && !activeRun.codexCommand) {
+      if (activeRun.activity === 'waiting') return { state: 'awaiting_terminal' };
+      if (activeRun.activity === 'idle' && !this.awaitingDelivery) return { state: 'completed' };
+      return undefined;
+    }
     const status = this.status;
     if (activeRun === null && (!status || !terminalStatuses.has(status.status)))
       return { state: 'completed' };
@@ -237,6 +257,7 @@ export const exitOf = (state) =>
     background: EXIT.done,
     awaiting_approval: EXIT.needsYou,
     awaiting_answer: EXIT.needsYou,
+    awaiting_terminal: EXIT.needsYou,
     failed: EXIT.failed,
     cancelled: EXIT.cancelled,
     running: EXIT.running,

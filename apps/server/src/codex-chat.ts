@@ -7,6 +7,7 @@ import { createInterface } from 'node:readline';
 import {
   codexTokensSchema,
   codexGoalSchema,
+  codexPlanStepsSchema,
   describeCodexGoal,
   parseGoalAction,
   type GoalAction,
@@ -192,6 +193,7 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
     flushInput();
   }
   let sampledTurn: string | undefined;
+  let hasPlan = false;
   let goalActive = false,
     betweenGoalTurns = false,
     previousGoal: string | undefined;
@@ -507,12 +509,22 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
           publishTitle(p.threadName);
           break;
         case 'turn/started':
+          if (hasPlan) emit({ type: 'codex.plan', steps: [] });
+          hasPlan = false;
           timings.begin(thread, p.turn.id);
           completed = false;
           betweenGoalTurns = false;
           startedAt ??= performance.now();
           turn = p.turn.id;
           break;
+        case 'turn/plan/updated': {
+          const plan = codexPlanStepsSchema.safeParse(p.plan);
+          if (plan.success) {
+            hasPlan = plan.data.length > 0;
+            emit({ type: 'codex.plan', steps: plan.data });
+          }
+          break;
+        }
         case 'item/started':
         case 'item/completed':
           if (p.item.type === 'userMessage' && inbox?.awaiting.delete(p.item.clientId)) {

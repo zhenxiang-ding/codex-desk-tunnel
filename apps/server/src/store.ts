@@ -1139,6 +1139,13 @@ export class SessionStore {
     this.save(session);
     return session;
   }
+  mute(sessionId: string, muted: boolean) {
+    const { session } = this.get(sessionId);
+    if (muted) session.muted = true;
+    else delete session.muted;
+    this.save(session);
+    return session;
+  }
   private save(session: Session) {
     const record = JSON.stringify(session);
     this.database.prepare('UPDATE sessions SET metadata = ? WHERE id = ?').run(record, session.id);

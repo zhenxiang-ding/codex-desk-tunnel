@@ -41,7 +41,7 @@ const fileLinks = require('./file-links.cjs');
 const { asOnDisk } = require('./disk-path.cjs');
 const { openLog } = require('./client-log.cjs');
 const { hostname, tmpdir } = require('node:os');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const { execFile, spawn } = require('node:child_process');
 const { mkdir, readdir, rm, rmdir, unlink } = require('node:fs/promises');
 const { pathToFileURL } = require('node:url');
@@ -50,6 +50,9 @@ let bridge;
 // The last connection, kept for its installer download after a service refused this client's version.
 let lastBridge;
 let connectionGeneration = 0;
+let forwardConfig;
+let backgroundConfig;
+const backgroundManagers = new Map();
 const connections = require('./connections.cjs');
 // See file-links.cjs: the address that pictures on this computer reach the page by.
 protocol.registerSchemesAsPrivileged([
@@ -586,7 +589,7 @@ handle('proxy:connect', async (event, config) => {
   bridge = null;
   await previous?.close();
   if (generation !== connectionGeneration) throw new Error('Connection cancelled');
-  const { openProxyBridge } = await import(
+  const { openProxyBridge, validateForwards, BgServiceManager } = await import(
     pathToFileURL(path.join(__dirname, 'proxy-bridge.mjs')).href
   );
   const vendor =
@@ -596,6 +599,25 @@ handle('proxy:connect', async (event, config) => {
       : path.join(__dirname, '../vendor'));
   const openssh = process.env.PROXY_OPENSSH_DIR ?? path.join(vendor, 'openssh');
   const powershell = app.isPackaged ? path.join(vendor, 'pwsh/pwsh.exe') : 'pwsh.exe';
+  const key = createHash('sha256').update(new URL(config.url).href).digest('hex');
+  const ruleDirectory = path.join(base, 'forwards');
+  const ruleFile = path.join(ruleDirectory, key + '.json');
+  let forwards = [];
+  if (existsSync(ruleFile)) forwards = validateForwards(JSON.parse(readFileSync(ruleFile, 'utf8')));
+  const scriptDirectory = app.isPackaged
+    ? path.join(process.resourcesPath, 'app.asar.unpacked/electron')
+    : __dirname;
+  const permissionFile = path.join(base, 'background-permissions', key);
+  if (!backgroundManagers.has(key))
+    backgroundManagers.set(
+      key,
+      new BgServiceManager({
+        serviceUrl: config.url,
+        baseDir: base,
+        binaries: { powershell, scriptDirectory },
+        allowStart: () => existsSync(permissionFile),
+      }),
+    );
   const connection = await openProxyBridge(
     config,
     {
@@ -606,6 +628,8 @@ handle('proxy:connect', async (event, config) => {
         : undefined,
       // Where Claude finds the scheduled tasks to edit; the service names the variable, not the path.
       environment: { CC_DESK_TUNNEL_SCHEDULES: schedulesPath() },
+      forwards,
+      background: backgroundManagers.get(key),
       log,
       // The system's proxy settings (manual, script or automatic detection) as Chromium reads them.
       resolveProxy: (url) => session.defaultSession.resolveProxy(url),
@@ -622,8 +646,35 @@ handle('proxy:connect', async (event, config) => {
     throw new Error('Connection cancelled');
   }
   bridge = lastBridge = connection;
+  forwardConfig = {
+    bridge: connection,
+    file: ruleFile,
+    directory: ruleDirectory,
+    validateForwards,
+  };
+  backgroundConfig = { bridge: connection, file: permissionFile };
   keepAwake(true);
   return { url: bridge.url };
+});
+handle('forwards:read', () => bridge?.forwards() ?? { rules: [], state: [], supported: false });
+handle('forwards:save', (_event, items) => {
+  if (!bridge || forwardConfig?.bridge !== bridge) throw Error('请先连接服务端。');
+  const rules = forwardConfig.validateForwards(items);
+  mkdirSync(forwardConfig.directory, { recursive: true });
+  const staged = forwardConfig.file + '.' + randomUUID();
+  writeFileSync(staged, JSON.stringify(rules), { mode: 0o600, flag: 'wx' });
+  renameSync(staged, forwardConfig.file);
+  bridge.configureForwards(rules);
+  return bridge.forwards();
+});
+handle('background:permission', async (_event, enabled) => {
+  if (!bridge || backgroundConfig?.bridge !== bridge) return false;
+  const file = backgroundConfig.file;
+  if (enabled === true) {
+    await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+    await writeFile(file, 'enabled\n', { mode: 0o600 });
+  } else if (enabled === false) await rm(file, { force: true });
+  return existsSync(file);
 });
 // A service older than this client refuses it at sign-in; it is asked to upgrade over a connection of its own.
 handle('service:upgrade', async (event, config) => {
@@ -1534,10 +1585,13 @@ let exiting = false;
 let closing = false;
 app.on('before-quit', (event) => {
   quitting = true;
-  if (exiting || !bridge) return;
+  if (exiting || (!bridge && !backgroundManagers.size)) return;
   event.preventDefault();
   exiting = true;
-  bridge.close().finally(() => app.quit());
+  Promise.allSettled([
+    bridge?.close(),
+    ...[...backgroundManagers.values()].map((manager) => manager.close()),
+  ]).finally(() => app.quit());
 });
 app.on('window-all-closed', () => app.quit());
 app.on('quit', () => {

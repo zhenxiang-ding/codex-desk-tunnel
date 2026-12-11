@@ -24,7 +24,14 @@ import type { ConnectedDevice, ProxyClient } from './client.ts';
 import WebAccessSettings from './WebAccessSettings.tsx';
 import InstallAppSettings from './InstallAppSettings.tsx';
 import type { ConnectionForm } from './LoginPage.tsx';
-import { connectionWaits, setPrefs, themes, usePrefs, waitRange } from './prefs.ts';
+import {
+  connectionWaits,
+  setPrefs,
+  themes,
+  toggleQuietDevice,
+  usePrefs,
+  waitRange,
+} from './prefs.ts';
 import { viewModes } from './transcriptView.ts';
 import type { NotifyKind } from './prefs.ts';
 import { waitFields } from './setting-fields.ts';
@@ -40,6 +47,8 @@ import type { Account } from './shared.ts';
 import ShellSettings from './ShellSettings.tsx';
 import ShortcutSettings from './ShortcutSettings.tsx';
 import HelpLink from './HelpLink.tsx';
+import ForwardSettings from './ForwardSettings.tsx';
+import BackgroundServices from './BackgroundServices.tsx';
 import { IconButton, Page, PageHelp, Row, SettingsHeading, Switch } from './ui.tsx';
 import type { MenuItem } from './ui.tsx';
 
@@ -47,6 +56,8 @@ export type Section =
   | 'general'
   | 'appearance'
   | 'connection'
+  | 'forwards'
+  | 'backgroundServices'
   | 'notifications'
   | 'shortcuts'
   | 'codexUsage'
@@ -95,6 +106,20 @@ export const sections: {
     group: '本机',
     icon: Bell,
     words: '提醒 完成 失败 审批 提问 定时任务 连接 提示音',
+  },
+  {
+    id: 'forwards',
+    name: '端口转发与本机 MCP',
+    group: '本机',
+    icon: Cable,
+    words: 'HTTP/2 转发 回环 监听 MCP',
+  },
+  {
+    id: 'backgroundServices',
+    name: '后台服务',
+    group: '本机',
+    icon: SquareTerminal,
+    words: '后台程序 长驻 日志 停止 重启 services',
   },
   {
     id: 'shortcuts',
@@ -749,8 +774,13 @@ function ConnectionSettings({
     </Page>
   );
 }
-function Notices() {
+function Notices({ client }: { client: ProxyClient }) {
   const { notify } = usePrefs();
+  const [error, setError] = useState('');
+  const devices = new Map(client.state.devices.map(({ id, name }) => [id, name]));
+  for (const { device } of client.state.sessions)
+    if (device && !devices.has(device.id)) devices.set(device.id, device.name);
+  const muted = client.state.sessions.filter((session) => session.muted);
   const set = (values: Partial<typeof notify>) =>
     setPrefs((prefs) => ({ ...prefs, notify: { ...prefs.notify, ...values } }));
   return (
@@ -788,6 +818,46 @@ function Notices() {
           </Row>
         ))}
       </div>
+      {devices.size > 0 && (
+        <>
+          <h2 className="page-heading">提醒哪些电脑</h2>
+          <div className="card">
+            {[...devices].map(([id, name]) => (
+              <Row key={id} title={name} detail="只影响此客户端上的提醒">
+                <Switch
+                  label={`提醒 · ${name}`}
+                  checked={!notify.quietDevices.includes(id)}
+                  onChange={() => toggleQuietDevice(id)}
+                />
+              </Row>
+            ))}
+          </div>
+        </>
+      )}
+      {muted.length > 0 && (
+        <>
+          <h2 className="page-heading">免打扰的会话</h2>
+          <div className="card">
+            {muted.map((session) => (
+              <Row key={session.id} title={session.title}>
+                <button
+                  type="button"
+                  className="button"
+                  onClick={() => {
+                    setError('');
+                    void client
+                      .request({ type: 'session.mute', sessionId: session.id, muted: false })
+                      .catch((cause: Error) => setError(cause.message));
+                  }}
+                >
+                  取消免打扰
+                </button>
+              </Row>
+            ))}
+          </div>
+          {error && <p role="alert">{error}</p>}
+        </>
+      )}
       {window.desktop && (
         <button
           type="button"
@@ -998,6 +1068,9 @@ export default function SettingsPage({
       (item) =>
         (!back || item.group === '本机') &&
         (item.id !== 'connection' || window.desktop) &&
+        (item.id !== 'forwards' ||
+          (window.desktop?.forwards && client.state.status === 'connected')) &&
+        (item.id !== 'backgroundServices' || (native && client.state.status === 'connected')) &&
         (item.id !== 'install' ||
           (browser && /Android.*Mobile|iPhone|iPod/i.test(navigator.userAgent))) &&
         (!browser || !['context', 'codexUsage', 'claude', 'instructions'].includes(item.id)) &&
@@ -1119,8 +1192,12 @@ export default function SettingsPage({
             <Appearance browser={browser} />
           ) : section === 'connection' ? (
             <ConnectionSettings form={form} changeForm={changeForm} />
+          ) : section === 'forwards' ? (
+            <ForwardSettings />
+          ) : section === 'backgroundServices' ? (
+            <BackgroundServices client={client} browser={browser} />
           ) : section === 'notifications' ? (
-            <Notices />
+            <Notices client={client} />
           ) : section === 'shortcuts' ? (
             <ShortcutSettings />
           ) : (

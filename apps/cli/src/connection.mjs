@@ -45,6 +45,8 @@ export class Service extends EventEmitter {
     deviceId,
     waits,
     tunnel = true,
+    background,
+    forwards,
     log = () => {},
   }) {
     const service = new Service();
@@ -54,6 +56,8 @@ export class Service extends EventEmitter {
       {
         ...components(),
         environment: {},
+        background,
+        forwards,
         log,
         resolveProxy: async (target) => proxyFor(target),
       },

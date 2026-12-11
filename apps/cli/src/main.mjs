@@ -1,20 +1,22 @@
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { hostname } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { supportsForcedUpgrade, projectOf } from '@cc-desk-tunnel/protocol';
 import { upgradeService } from '../../desktop/electron/service-upgrade.mjs';
+import { BgServiceManager } from '../../desktop/electron/bg-manager.mjs';
 import { Config, hostOf, sameService, serviceKey } from './config.mjs';
 import { Service, proxyFor } from './connection.mjs';
 import { readKeys } from './keys.mjs';
 import { pad, pick } from './picker.mjs';
 import { choices, entries, parse, readRemote, save, shown } from './settings.mjs';
 import { discard, protect, reveal } from './secret.mjs';
-import { bundled, desktop, releasePage, version } from './runtime.mjs';
+import { bundled, components, desktop, releasePage, version } from './runtime.mjs';
 import { relay } from './terminal.mjs';
 import { markOnline, onlineAt, stayOnline } from './online.mjs';
 import { FIRST_UPGRADABLE, download, install } from './upgrade.mjs';
-import { EXIT } from './agent.mjs';
+import { EXIT, findSession } from './agent.mjs';
 import { serveAcp } from './acp.mjs';
 import {
   answer,
@@ -39,7 +41,8 @@ const HELP = `cxdt：在自己的终端打开 VPS 上的 Codex，通过 SSH 操�
   cxdt sessions [--all]  列出当前项目的会话；--all 列出全部；--json 输出 JSON
   cxdt online            不开终端，让这台电脑保持在线，Claude 可以在这里执行命令；
                          断线自动重连，Ctrl+C 结束。无图形界面的服务器上可放到后台运行
-  cxdt usage             订阅额度与调用统计
+  cxdt usage [--here]    订阅额度与调用统计，或仅看此设备
+  cxdt mute|unmute <会话>   设置或取消会话免打扰
   cxdt config            查看和修改设置：在终端里用方向键逐项选择
   cxdt config 名称 [值]  查看或修改一项，供脚本使用；值写 default 恢复默认
   cxdt server            已登录的服务端：选一个作为默认连接的，或登录新的
@@ -264,7 +267,7 @@ function credentials(server) {
 const onlinePath = (config) => join(config.paths.cli, 'online.json');
 // A service connected to becomes the one used when none is named. The connection opens an execution channel for
 // Claude's commands as `tunnel` says; by default it does unless `cxdt online` carries this computer's already.
-async function signIn(config, values, quiet = false, tunnel = undefined) {
+async function signIn(config, values, quiet = false, tunnel = undefined, features = {}) {
   const server = await target(config, values);
   const token = credentials(server);
   if (!quiet) say(dim(`正在连接 ${called(server, config.names())} ……`));
@@ -274,6 +277,7 @@ async function signIn(config, values, quiet = false, tunnel = undefined) {
     deviceId: config.device(),
     waits: config.waits,
     tunnel: tunnel ?? !onlineAt(onlinePath(config), server.url),
+    ...features,
     log,
   });
   config.use(server.url);
@@ -906,6 +910,8 @@ export async function main(argv) {
         'no-save': { type: 'boolean' },
         'no-verify': { type: 'boolean' },
         all: { type: 'boolean' },
+        here: { type: 'boolean' },
+        'background-services': { type: 'boolean' },
         check: { type: 'boolean' },
         yes: { type: 'boolean', short: 'y' },
         force: { type: 'boolean' },
@@ -939,13 +945,35 @@ export async function main(argv) {
       const stop = new Promise((resolve) => (ended = resolve));
       // A terminal closed ends cxdt as it would any program; started with nohup it is not told.
       for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => ended());
-      const code = await stayOnline({
-        connect: (again) => signIn(config, values, again, true),
-        say,
-        stop,
-        mark: (on) => markOnline(onlinePath(config), config.current)(on),
+      const server = await target(config, values);
+      const background = new BgServiceManager({
+        serviceUrl: server.url,
+        baseDir: config.paths.cli,
+        binaries: components(),
+        allowStart: () => values['background-services'] === true,
       });
-      process.exit(code);
+      const key = createHash('sha256').update(new URL(server.url).href).digest('hex');
+      function forwards() {
+        try {
+          return JSON.parse(
+            readFileSync(join(config.paths.desktop, 'forwards', key + '.json'), 'utf8'),
+          );
+        } catch (error) {
+          if (error.code === 'ENOENT') return [];
+          throw error;
+        }
+      }
+      try {
+        return await stayOnline({
+          connect: (again) =>
+            signIn(config, values, again, true, { background, forwards: forwards() }),
+          say,
+          stop,
+          mark: (on) => markOnline(onlinePath(config), config.current)(on),
+        });
+      } finally {
+        await background.close();
+      }
     }
     if (command === 'acp') {
       const context = agentContext(config, values);
@@ -956,14 +984,14 @@ export async function main(argv) {
       }
     }
     if (AGENT_COMMANDS[command]) return await agentCommand(config, values, command, rest);
-    if (command && !['new', 'open', 'sessions', 'usage'].includes(command))
+    if (command && !['new', 'open', 'sessions', 'usage', 'mute', 'unmute'].includes(command))
       return (say(`没有这个命令：${command}\n\n${HELP}`), 2);
     // Listing sessions and usage runs no command on this computer.
     service = await signIn(
       config,
       values,
       !!values.json,
-      ['sessions', 'usage'].includes(command) ? false : undefined,
+      ['sessions', 'usage', 'mute', 'unmute'].includes(command) ? false : undefined,
     );
     const here = process.cwd();
     const all = [...service.sessions.values()];
@@ -1005,7 +1033,31 @@ export async function main(argv) {
       return 0;
     }
     if (command === 'usage') {
-      say(usage(await service.request({ type: 'usage.summary' })));
+      if (!values.here) say(usage(await service.request({ type: 'usage.summary' })));
+      const report = await service.request({
+        type: 'usage.query',
+        limit: 1,
+        ...(values.here && { deviceId: service.deviceId }),
+        from: new Date(Date.now() - 30 * 24 * 3600_000).toISOString(),
+      });
+      if (values.here)
+        say(
+          `这台电脑近 30 天 · ${report.totals.requests} 次请求 · ${report.totals.outputTokens} 输出 tokens`,
+        );
+      else
+        for (const { device, requests } of report.byDevice ?? [])
+          say(`${device.name} · ${requests} 次请求（近 30 天）`);
+      await service.close();
+      return 0;
+    }
+    if (command === 'mute' || command === 'unmute') {
+      const session = findSession(all, rest[0]);
+      await service.request({
+        type: 'session.mute',
+        sessionId: session.id,
+        muted: command === 'mute',
+      });
+      say(`${session.title} · ${command === 'mute' ? '已开启免打扰' : '已恢复提醒'}`);
       await service.close();
       return 0;
     }

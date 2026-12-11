@@ -60,6 +60,8 @@ import HelpLink from './HelpLink.tsx';
 
 type Node = { id: string; name: string; entry: FileEntry; children?: Node[] };
 type Folder = { entries?: FileEntry[]; error?: string };
+type FileTab = { place: string; path: string; line?: number };
+const tabId = ({ place, path }: FileTab) => JSON.stringify([place, path]);
 type Transfer = {
   id: string;
   label: string;
@@ -135,7 +137,7 @@ export default function FilePanel({
   // The selected session's project on this computer, whose changes git tells.
   project: string | null;
   // A path to show, from a link in the conversation; a new `at` asks again.
-  request?: { place: string; path: string; at: number } | null;
+  request?: (FileTab & { at: number }) | null;
   // What a directory of the service's is for, where its name does not tell (see `nativeLabels`).
   aliasOf: (name: string) => string | undefined;
 }) {
@@ -152,8 +154,14 @@ export default function FilePanel({
   const [selected, setSelected] = useState<string | null>(null);
   // The folder the list shows, as a page, and where new things go: the one last opened or of the file selected.
   const [current, setCurrent] = useState<string | null>(null);
+  const [tabsBySession, setTabsBySession] = useState<Record<string, FileTab[]>>({});
+  const tabs = tabsBySession[sessionKey] ?? [];
+  const updateTabs = (update: (previous: FileTab[]) => FileTab[]) =>
+    setTabsBySession((all) => ({ ...all, [sessionKey]: update(all[sessionKey] ?? []) }));
   const [preview, setPreview] = useState<{
+    place: string;
     path: string;
+    line?: number;
     size: number;
     truncated: boolean;
     shown: Preview | null;
@@ -172,6 +180,8 @@ export default function FilePanel({
     () => localStorage.getItem(`files-notice:${noticeKey}`) === 'closed',
   );
   const generation = useRef(0);
+  const previewReads = useRef(0);
+  const revealRequests = useRef(0);
 
   const load = useCallback(
     async (directory: string) => {
@@ -190,6 +200,7 @@ export default function FilePanel({
   const go = useCallback(
     async (directory?: string | null) => {
       generation.current++;
+      previewReads.current++;
       setFolders({});
       setSelected(null);
       setPreview(null);
@@ -215,29 +226,49 @@ export default function FilePanel({
     [place, start, load, info],
   );
   // A path asked for opens its folder, and the file itself; one in another place waits for that place.
-  const pending = useRef<{ place: string; path: string } | null>(null);
+  const pending = useRef<FileTab | null>(null);
   // Whether the panel has opened its first place, before which a request waits for it.
   const opened = useRef(false);
-  async function reveal(path: string) {
+  async function reveal({ path, line }: FileTab) {
+    const requestId = ++revealRequests.current;
+    const before = generation.current;
     let directory = true;
     try {
       directory = (await api().stat(place.id, path)).kind === 'directory';
     } catch (error) {
+      if (requestId !== revealRequests.current || before !== generation.current) return;
       setMessage(
         (error as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''),
       );
       return;
     }
+    if (requestId !== revealRequests.current || before !== generation.current) return;
     await go(directory ? path : parentOf(style, path));
-    if (!directory) void show(path);
+    if (!directory && requestId === revealRequests.current) void show(path, line);
+  }
+  function openTab(tab: FileTab) {
+    if (tab.place === place.id) void reveal(tab);
+    else {
+      pending.current = tab;
+      setPlaceId(tab.place);
+    }
+  }
+  function closeTab(tab: FileTab) {
+    const index = tabs.findIndex((entry) => tabId(entry) === tabId(tab));
+    updateTabs((all) => all.filter((entry) => tabId(entry) !== tabId(tab)));
+    if (!preview || tabId(preview) !== tabId(tab)) return;
+    previewReads.current++;
+    setPreview(null);
+    const next = tabs[index + 1] ?? tabs[index - 1];
+    if (next) openTab(next);
   }
   useEffect(() => {
     if (!request) return;
-    pending.current = { place: request.place, path: request.path };
+    pending.current = request;
     if (request.place !== placeId) setPlaceId(request.place);
     else if (opened.current) {
       pending.current = null;
-      void reveal(request.path);
+      void reveal(request);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [request?.at]);
@@ -246,7 +277,7 @@ export default function FilePanel({
     const asked = pending.current;
     if (asked?.place === place.id) {
       pending.current = null;
-      void reveal(asked.path);
+      void reveal(asked);
       return;
     }
     void go();
@@ -290,36 +321,58 @@ export default function FilePanel({
 
   const refresh = () => {
     for (const directory of Object.keys(folders)) void load(directory);
-    if (preview) void show(preview.path);
+    if (preview) void show(preview.path, preview.line);
   };
   const reloadAround = (paths: string[]) => {
     for (const directory of new Set(paths.map((path) => parentOf(style, path))))
       void load(directory);
   };
-  async function show(path: string) {
+  async function show(path: string, line?: number) {
+    const readId = ++previewReads.current;
+    const tab = { place: place.id, path, line };
+    updateTabs((all) =>
+      all.some((entry) => tabId(entry) === tabId(tab))
+        ? all.map((entry) => (tabId(entry) === tabId(tab) ? tab : entry))
+        : [...all, tab],
+    );
     setSelected(path);
     setCurrent(parentOf(style, path));
-    setPreview({ path, size: 0, truncated: false, shown: null });
+    setPreview({ ...tab, size: 0, truncated: false, shown: null });
     try {
       const read = await api().read(place.id, path);
+      if (readId !== previewReads.current) return;
       const shown = previewOf(baseName(style, path), read.bytes);
-      setPreview((now) =>
-        now?.path === path ? { path, size: read.size, truncated: read.truncated, shown } : now,
-      );
+      setPreview({ ...tab, size: read.size, truncated: read.truncated, shown, source: !!line });
     } catch (error) {
-      setPreview((now) =>
-        now?.path === path
-          ? { path, size: 0, truncated: false, shown: null, error: (error as Error).message }
-          : now,
-      );
+      if (readId === previewReads.current)
+        setPreview({
+          ...tab,
+          size: 0,
+          truncated: false,
+          shown: null,
+          error: (error as Error).message,
+        });
     }
   }
+  const previewImage = preview?.shown?.kind === 'image' ? preview.shown.url : undefined;
   useEffect(
     () => () => {
-      if (preview?.shown?.kind === 'image') URL.revokeObjectURL(preview.shown.url);
+      if (previewImage) URL.revokeObjectURL(previewImage);
     },
-    [preview],
+    [previewImage],
   );
+  useEffect(
+    () => () => {
+      previewReads.current++;
+    },
+    [],
+  );
+  const previewBodyRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    previewBodyRef.current
+      ?.querySelector('[data-file-line-target]')
+      ?.scrollIntoView({ block: 'center' });
+  }, [preview?.line, preview?.shown]);
 
   const askFor = <T,>(request: (resolve: (value: T) => void) => Ask) =>
     new Promise<T>((resolve) =>
@@ -416,7 +469,14 @@ export default function FilePanel({
     }));
     if (!name || name === baseName(style, path)) return;
     const to = joinPath(style, parentOf(style, path), name);
-    await act(() => api().rename(place.id, path, to), [path]);
+    if (!(await act(() => api().rename(place.id, path, to), [path]))) return;
+    updateTabs((all) =>
+      all.map((tab) =>
+        tab.place === place.id && within(style, tab.path, path)
+          ? { ...tab, path: to + tab.path.slice(path.length) }
+          : tab,
+      ),
+    );
     if (selected === path) void show(to);
   }
   async function removeEntries(paths: string[]) {
@@ -430,17 +490,24 @@ export default function FilePanel({
       resolve,
     }));
     if (!yes) return;
-    await act(() => api().remove(place.id, paths), paths);
+    if (!(await act(() => api().remove(place.id, paths), paths))) return;
+    updateTabs((all) =>
+      all.filter(
+        (tab) => tab.place !== place.id || !paths.some((path) => within(style, tab.path, path)),
+      ),
+    );
     if (preview && paths.some((path) => within(style, preview.path, path))) setPreview(null);
   }
   async function act(change: () => Promise<unknown>, around: string[]) {
     try {
       await change();
       setMessage(null);
+      return true;
     } catch (error) {
       setMessage(
         (error as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''),
       );
+      return false;
     }
     reloadAround(around);
   }
@@ -818,7 +885,9 @@ export default function FilePanel({
       {preview.truncated && preview.shown?.kind !== 'image' && (
         <p className="file-truncated">文件较大，只显示开头的部分。</p>
       )}
-      <div className="file-preview-body">{previewBody(preview)}</div>
+      <div className="file-preview-body" ref={previewBodyRef}>
+        {previewBody(preview)}
+      </div>
     </section>
   ) : layout !== 'narrow' ? (
     <section className="file-preview empty" aria-label="文件预览">
@@ -841,16 +910,25 @@ export default function FilePanel({
         </div>
       );
     const lines = content.text.split('\n');
+    const first =
+      shown.line && shown.line <= lines.length && shown.line > SHOWN_LINES
+        ? Math.max(0, shown.line - 101)
+        : 0;
+    const last = Math.min(lines.length, first + SHOWN_LINES);
     return (
       <pre className="file-code">
-        {lines.slice(0, SHOWN_LINES).map((line, index) => (
-          <div key={index}>
-            <span className="line-number">{index + 1}</span>
+        {first > 0 && <div className="file-more">从第 {first + 1} 行开始</div>}
+        {lines.slice(first, last).map((line, index) => (
+          <div
+            key={first + index}
+            data-file-line-target={shown.line === first + index + 1 || undefined}
+          >
+            <span className="line-number">{first + index + 1}</span>
             {line || ' '}
           </div>
         ))}
-        {lines.length > SHOWN_LINES && (
-          <div className="file-more">还有 {lines.length - SHOWN_LINES} 行未显示</div>
+        {lines.length > last && (
+          <div className="file-more">还有 {lines.length - last} 行未显示</div>
         )}
       </pre>
     );
@@ -975,6 +1053,33 @@ export default function FilePanel({
           <IconButton title="关闭" onClick={() => setMessage(null)}>
             <X />
           </IconButton>
+        </div>
+      )}
+      {tabs.length > 0 && (
+        <div className="file-view-tabs" role="group" aria-label="打开的文件">
+          {tabs.map((tab) => {
+            const where = places.find((entry) => entry.id === tab.place);
+            const name = baseName(where?.style ?? 'posix', tab.path);
+            return (
+              <div
+                key={tabId(tab)}
+                className="file-view-tab"
+                data-selected={!!preview && tabId(preview) === tabId(tab)}
+              >
+                <button
+                  type="button"
+                  title={`${where?.label ?? '离线'} · ${tab.path}`}
+                  disabled={!where}
+                  onClick={() => openTab(tab)}
+                >
+                  {name}
+                </button>
+                <IconButton title={`关闭文件 · ${name}`} onClick={() => closeTab(tab)}>
+                  <X />
+                </IconButton>
+              </div>
+            );
+          })}
         </div>
       )}
       <div className="file-panel-body">

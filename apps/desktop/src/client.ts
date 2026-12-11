@@ -43,6 +43,7 @@ type DataMessage = Extract<
     type:
       | 'usage.summary'
       | 'usage.page'
+      | 'bg.log'
       | 'session.stats'
       | 'codex.command.state'
       | 'codex.skills.state'
@@ -61,6 +62,7 @@ type DataMessage = Extract<
 type Replies = {
   'usage.summary': 'usage.summary';
   'usage.query': 'usage.page';
+  'bg.log': 'bg.log';
   'session.stats': 'session.stats';
   'codex.command.start': 'codex.command.state';
   'codex.command.view': 'codex.command.state';
@@ -104,6 +106,7 @@ export class RequestInterruptedError extends Error {
       'account.status',
       'usage.summary',
       'usage.query',
+      'bg.log',
       'quota.watch',
       'session.stats',
       'settings.get',
@@ -167,6 +170,8 @@ export type ClientState = {
   adapter: 'simulation' | 'claude-code';
   accountProvider?: 'codex';
   codexSteer?: true;
+  codexTerminalChat?: true;
+  sessionMute?: true;
   // The Windows installer version the service offers, if any.
   release: string | null;
   // The service's version and where it stands against the published releases, if it follows them.
@@ -277,6 +282,7 @@ export class ProxyClient {
       following?: ServerMessage[];
       done?: Promise<Response>;
       command?: NewCommand;
+      collect?: (page: HistoryPage) => void;
     }
   >();
   // The history read before, kept on disk; and the sessions being shown from it while the service is asked.
@@ -548,6 +554,8 @@ export class ProxyClient {
           adapter: message.adapter,
           accountProvider: message.accountProvider,
           codexSteer: message.codexSteer,
+          codexTerminalChat: message.codexTerminalChat,
+          sessionMute: message.sessionMute,
           release: message.client?.version ?? null,
           service: message.version,
           update: message.update ?? null,
@@ -671,8 +679,21 @@ export class ProxyClient {
           this.state.selectedId === message.sessionId ? null : this.state.selectedId;
         this.update({ sessions, events, live, history, selectedId });
       } else if (message.type === 'session.snapshot') {
-        this.flushStream();
         const request = this.pending.get(message.requestId);
+        if (request?.collect) {
+          this.disk.write(message.session.id, message.events, covered(message, request.command));
+          clearTimeout(request.timer);
+          this.pending.delete(message.requestId);
+          request.collect(message);
+          request.resolve({
+            type: 'response',
+            requestId: message.requestId,
+            ok: true,
+            sessionId: message.session.id,
+          });
+          return;
+        }
+        this.flushStream();
         if (
           !request ||
           !this.cacheOrder.includes(message.session.id) ||
@@ -807,6 +828,8 @@ export class ProxyClient {
       account: null,
       accountProvider: undefined,
       codexSteer: undefined,
+      codexTerminalChat: undefined,
+      sessionMute: undefined,
     });
   }
   private rejectPending() {
@@ -997,6 +1020,26 @@ export class ProxyClient {
       throw error;
     }
   }
+  async *earlierPages(sessionId: string, before: number): AsyncGenerator<SessionEvent[]> {
+    for (;;) {
+      const held = this.disk.ready ? await this.disk.earlier(sessionId, before) : null;
+      let page: { events: SessionEvent[]; hasEarlier: boolean } | undefined;
+      if (held && 'events' in held) page = held;
+      else {
+        const after = held?.after ?? 0;
+        await this.request(
+          { type: 'session.history', sessionId, beforeSequence: before, afterSequence: after },
+          (read) => {
+            page = { events: read.events, hasEarlier: read.hasEarlier || !!after };
+          },
+        );
+      }
+      if (!page?.events.length) return;
+      yield page.events;
+      if (!page.hasEarlier) return;
+      before = page.events[0]!.sequence;
+    }
+  }
   select(sessionId: string) {
     if (this.state.selectedId === sessionId && this.state.history[sessionId]?.loading) return;
     this.cancelHistory();
@@ -1089,7 +1132,7 @@ export class ProxyClient {
     if (!result) throw new Error('服务没有返回数据。');
     return result as Extract<ServerMessage, { type: Replies[T] }>;
   }
-  async request(command: NewCommand): Promise<Response> {
+  async request(command: NewCommand, collect?: (page: HistoryPage) => void): Promise<Response> {
     if (this.state.status !== 'connected' || this.socket?.readyState !== WebSocket.OPEN)
       throw new Error('服务未连接。');
     const requestId = crypto.randomUUID();
@@ -1121,6 +1164,7 @@ export class ProxyClient {
         timer: setTimeout(expire, wait),
         type: command.type,
         command,
+        collect,
         sessionId: history ? command.sessionId : undefined,
         renew: () => {
           clearTimeout(request.timer);

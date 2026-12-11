@@ -3,14 +3,27 @@ import { isWindowsPath } from '@cc-desk-tunnel/protocol';
 
 // Where the links of a conversation lead from: the session's project folder, whether this window can open what
 // is in it (a desktop window on the computer the project is on), and whether it is a browser.
-export type Place = { projectPath: string; here: boolean; browser: boolean };
+export type LinkHost = { id: string; name: string; windows: boolean };
+export type Place = {
+  projectPath: string;
+  here: boolean;
+  browser: boolean;
+  hosts?: ReadonlyMap<string, LinkHost>;
+};
 export const LinkPlace = createContext<Place | null>(null);
 
 export type Link =
   | { kind: 'web'; url: string }
   | { kind: 'path'; path: string; line?: number; column?: number }
   // A path this window cannot open; it can still be copied.
-  | { kind: 'elsewhere'; path: string; reason: string };
+  | {
+      kind: 'elsewhere';
+      path: string;
+      reason: string;
+      sessionPath?: true;
+      line?: number;
+      deviceId?: string;
+    };
 
 // A line, and a column, at the end of a path: a.ts:12, a.ts:12:3, a.ts#L12, a.ts#L12C3, a.ts#L12-L20.
 const position = /(?:#L(\d+)(?:C(\d+))?(?:-L?\d+(?:C\d+)?)?|:(\d+)(?::(\d+))?(?:-\d+)?)$/;
@@ -59,6 +72,25 @@ export function linkTarget(href: string, place: Place | null): Link | null {
     }
   }
   if (!place || !written || written.startsWith('#')) return null;
+  const named = /^(server|device-[a-z0-9-]+):(.+)$/i.exec(written);
+  if (named) {
+    const alias = named[1].toLowerCase();
+    const host = place.hosts?.get(alias);
+    if (!host || place.browser) return null;
+    const suffix = position.exec(named[2]);
+    let path = decoded(suffix ? named[2].slice(0, suffix.index) : named[2]);
+    if (host.windows && /^\/[a-z]:[/\\]/i.test(path)) path = path.slice(1);
+    if (host.windows && isWindowsPath(path)) path = path.replaceAll('/', '\\');
+    else if (host.windows || !path.startsWith('/') || path.startsWith('//')) return null;
+    return {
+      kind: 'elsewhere',
+      path,
+      reason: `文件位于 ${host.name}。`,
+      sessionPath: true,
+      deviceId: host.id,
+      line: Number(suffix?.[1] ?? suffix?.[3]) || undefined,
+    };
+  }
   const found = position.exec(written);
   const bare = found ? written.slice(0, found.index) : written;
   let path = /^file:/i.test(bare) ? fromFileUrl(bare) : decoded(bare);
@@ -76,13 +108,16 @@ export function linkTarget(href: string, place: Place | null): Link | null {
         ? '这是服务端上的路径，本机没有这个文件。'
         : '这是 Windows 上的路径，不在这个会话的电脑上。',
     );
-  if (!place.here)
-    return elsewhere(
-      place.browser ? '在浏览器里打不开电脑上的文件。' : '这个会话的项目在另一台电脑上。',
-    );
   const [line, column] = [found?.[1] ?? found?.[3], found?.[2] ?? found?.[4]].map(
     (value) => Number(value) || undefined,
   );
+  if (!place.here)
+    return {
+      kind: 'elsewhere',
+      path,
+      reason: place.browser ? '在浏览器里打不开电脑上的文件。' : '这个会话的项目在另一台电脑上。',
+      ...(place.browser ? {} : { sessionPath: true, line }),
+    };
   return { kind: 'path', path, line, column };
 }
 

@@ -4,6 +4,20 @@ import { conversation, planOf } from './transcript.ts';
 import type { Step } from './transcript.ts';
 import { pictureNote, toolPictures } from './pictures.ts';
 
+export type ExportOptions = { content: 'all' | 'said' | 'answers'; turns?: number };
+
+function exportTurns(events: SessionEvent[]) {
+  const queued = new Set(
+    events.flatMap(({ payload }) =>
+      payload.type === 'message.user' && payload.queuedFollowUp ? [payload.messageId] : [],
+    ),
+  );
+  return conversation(events).map((turn) => ({
+    turn,
+    startsTurn: !!turn.question && (!turn.joined || queued.has(turn.question.id)),
+  }));
+}
+
 // A fence longer than any run of backticks inside, so the content cannot close it early.
 function fenced(text: string) {
   const longest = Math.max(2, ...[...text.matchAll(/`+/g)].map((match) => match[0].length));
@@ -21,7 +35,11 @@ function toolOutput(output: string) {
 
 // The whole session as one Markdown document: questions, answers, and under each answer what was done to
 // reach it — thinking, tool calls with their input and output — folded into <details>.
-export function markdown(session: Session, events: SessionEvent[]) {
+export function markdown(
+  session: Session,
+  events: SessionEvent[],
+  options: ExportOptions = { content: 'all' },
+) {
   const parts = [
     `# ${session.title}`,
     `- 项目：\`${session.projectPath}\`\n- 导出时间：${new Date().toLocaleString('zh-CN')}`,
@@ -48,28 +66,42 @@ export function markdown(session: Session, events: SessionEvent[]) {
         : `<details>\n<summary>思考</summary>\n\n${work.text}\n</details>`,
     );
   };
-  for (const turn of conversation(events)) {
-    if (turn.question && !turn.question.continued)
+  const turns = exportTurns(events);
+  const starts = turns.flatMap(({ startsTurn }, index) => (startsTurn ? [index] : []));
+  const from = options.turns ? (starts.at(-options.turns) ?? 0) : 0;
+  for (const { turn, startsTurn } of turns.slice(from)) {
+    if (turn.question && !turn.question.continued && (options.content !== 'answers' || startsTurn))
       parts.push(
         `## 你 · ${new Date(turn.question.at).toLocaleString('zh-CN')}`,
         turn.question.text,
       );
-    const body = [...turn.steps.flatMap(step), ...(turn.answer ? [turn.answer.text] : [])];
-    if (body.length) parts.push('## Claude Code', ...body);
-    for (const notice of turn.notices) parts.push(`> ${notice.text}`);
+    const body = [
+      ...(options.content === 'all' ? turn.steps.flatMap(step) : []),
+      ...(turn.answer ? [turn.answer.text] : []),
+    ];
+    if (body.length) parts.push('## 助手', ...body);
+    if (options.content === 'all')
+      for (const notice of turn.notices) parts.push(`> ${notice.text}`);
   }
   return `${parts.join('\n\n')}\n`;
 }
 
 // Only part of a long session is in memory; the rest is fetched page by page before writing.
-export async function exportSession(client: ProxyClient, session: Session) {
+export async function exportSession(client: ProxyClient, session: Session, options: ExportOptions) {
   if (client.state.selectedId !== session.id) client.select(session.id);
   await client.waitForHistory(session.id);
-  while (client.state.history[session.id]?.hasEarlier) {
-    await client.loadEarlier(session.id);
-    await client.waitForHistory(session.id);
-  }
-  const text = markdown(session, client.shown(session.id));
+  let events = client.shown(session.id);
+  const history = client.state.history[session.id];
+  // The oldest question in a page can follow a question on the preceding page.
+  const enough = () =>
+    !!options.turns &&
+    exportTurns(events).filter(({ startsTurn }) => startsTurn).length > options.turns;
+  if (history?.hasEarlier && !enough())
+    for await (const page of client.earlierPages(session.id, history.firstSequence)) {
+      events = [...page, ...events];
+      if (enough()) break;
+    }
+  const text = markdown(session, events, options);
   const name = `${session.title.replace(/[\\/:*?"<>|\r\n]+/g, ' ').trim() || '会话'}.md`;
   if (window.desktop) return window.desktop.saveFile(name, text);
   const link = document.createElement('a');

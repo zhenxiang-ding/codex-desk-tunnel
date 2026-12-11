@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Session } from '@cc-desk-tunnel/protocol';
 import type { ProxyClient } from './client.ts';
-import { getPrefs } from './prefs.ts';
+import { getPrefs, onPrefs } from './prefs.ts';
 import type { NotifyKind } from './prefs.ts';
 
 export type Notice = {
@@ -33,26 +33,61 @@ export function useNotifications(client: ProxyClient, viewing: () => string | nu
   const view = useRef(viewing);
   view.current = viewing;
 
-  const push = useCallback<Notifications['push']>((notice) => {
-    const prefs = getPrefs().notify;
-    if (!prefs.enabled || !prefs[notice.kind]) return;
-    const elsewhere = away();
-    if (!elsewhere && notice.sessionId && notice.sessionId === view.current()) return;
-    setNotices((current) =>
-      [{ ...notice, id: crypto.randomUUID(), at: Date.now(), read: false }, ...current].slice(
-        0,
-        kept,
-      ),
-    );
-    if (elsewhere)
-      void window.desktop?.notify({
-        title: notice.title,
-        body: notice.body,
-        sessionId: notice.sessionId ?? null,
-        silent: !prefs.sound,
-        attention: notice.kind === 'approval' || notice.kind === 'question',
-      });
-  }, []);
+  const push = useCallback<Notifications['push']>(
+    (notice) => {
+      const prefs = getPrefs().notify;
+      if (!prefs.enabled || !prefs[notice.kind]) return;
+      const session = notice.sessionId
+        ? client.state.sessions.find(({ id }) => id === notice.sessionId)
+        : undefined;
+      if (session?.muted) return;
+      const quiet = !!session?.device && prefs.quietDevices.includes(session.device.id);
+      const elsewhere = away();
+      if (!quiet && !elsewhere && notice.sessionId && notice.sessionId === view.current()) return;
+      setNotices((current) =>
+        [{ ...notice, id: crypto.randomUUID(), at: Date.now(), read: quiet }, ...current].slice(
+          0,
+          kept,
+        ),
+      );
+      if (elsewhere && !quiet)
+        void window.desktop?.notify({
+          title: notice.title,
+          body: notice.body,
+          sessionId: notice.sessionId ?? null,
+          silent: !prefs.sound,
+          attention: notice.kind === 'approval' || notice.kind === 'question',
+        });
+    },
+    [client],
+  );
+
+  useEffect(() => {
+    const readMuted = () => {
+      const { quietDevices } = getPrefs().notify;
+      const muted = new Set(
+        client.state.sessions
+          .filter(({ muted, device }) => muted || (device && quietDevices.includes(device.id)))
+          .map(({ id }) => id),
+      );
+      if (muted.size)
+        setNotices((current) =>
+          current.some(({ read, sessionId }) => !read && sessionId && muted.has(sessionId))
+            ? current.map((notice) =>
+                notice.sessionId && muted.has(notice.sessionId)
+                  ? { ...notice, read: true }
+                  : notice,
+              )
+            : current,
+        );
+    };
+    const unsubscribe = client.subscribe(readMuted);
+    const stop = onPrefs(readMuted);
+    return () => {
+      unsubscribe();
+      stop();
+    };
+  }, [client]);
 
   const seen = viewing();
   useEffect(() => {

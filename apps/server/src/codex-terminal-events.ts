@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import {
   codexTokensSchema,
   codexGoalSchema,
+  codexPlanStepsSchema,
   describeCodexGoal,
   type EventPayload,
   type TerminalActivity,
@@ -20,11 +21,14 @@ export function codexTerminalEvents(
   reportCompact?: (messageId: string, path: string | undefined, scope: CompactScope) => void,
   timings?: CodexRequestTimings,
   previousReading?: EventPayload,
+  threadReady?: (id: string | undefined) => void,
+  received?: (clientMessageId: string) => boolean,
 ) {
   let thread = initial,
     model: string | undefined,
     goal: string | undefined;
   let bound = initial;
+  let hasPlan = false;
   let items = new CodexItems(emit);
   const users = new Set<string>();
   const opening = new Set<string | number>();
@@ -75,6 +79,7 @@ export function codexTerminalEvents(
       if (!opened) return;
       if (opened.id !== thread && opened.cwd !== cwd) {
         thread = undefined;
+        threadReady?.(undefined);
         emit({
           type: 'native.notice',
           text: '终端已切换到其他工作目录。该线程的对话保存在它自己的历史中。',
@@ -89,6 +94,7 @@ export function codexTerminalEvents(
         goal = undefined;
       }
       thread = opened.id;
+      threadReady?.(thread);
       rolloutPath = opened.path;
       model = frame.result.model;
       return;
@@ -105,12 +111,22 @@ export function codexTerminalEvents(
         else if (p.status?.type === 'idle') activity('idle');
         break;
       case 'turn/started':
+        if (hasPlan) emit({ type: 'codex.plan', steps: [] });
+        hasPlan = false;
         timings?.begin(thread, p.turn.id);
-        items = new CodexItems(emit);
+        items = new CodexItems(emit, items.activity);
         users.clear();
         if (compact && !compact.turnId) compact.turnId = p.turn.id;
         activity('working');
         break;
+      case 'turn/plan/updated': {
+        const plan = codexPlanStepsSchema.safeParse(p.plan);
+        if (plan.success) {
+          hasPlan = plan.data.length > 0;
+          emit({ type: 'codex.plan', steps: plan.data });
+        }
+        break;
+      }
       case 'turn/completed':
         if (compact?.turnId && compact.turnId === p.turn?.id) {
           if (p.turn.status === 'completed')
@@ -137,6 +153,10 @@ export function codexTerminalEvents(
           done = frame.method === 'item/completed';
         if (item.type === 'userMessage') {
           if (users.has(item.id)) break;
+          if (typeof item.clientId === 'string' && received?.(item.clientId)) {
+            users.add(item.id);
+            break;
+          }
           const text = item.content
             .map(
               (v: { text?: string; name?: string; path?: string }) =>

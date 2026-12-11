@@ -119,6 +119,9 @@ contextBridge.exposeInMainWorld('desktop', {
   },
   connectProxy: (config) => ipcRenderer.invoke('proxy:connect', config),
   disconnectProxy: () => ipcRenderer.invoke('proxy:disconnect'),
+  forwards: () => ipcRenderer.invoke('forwards:read'),
+  saveForwards: (rules) => ipcRenderer.invoke('forwards:save', rules),
+  backgroundPermission: (enabled) => ipcRenderer.invoke('background:permission', enabled),
   onProxyClosed: (callback) => {
     const listener = () => callback();
     ipcRenderer.on('proxy:closed', listener);

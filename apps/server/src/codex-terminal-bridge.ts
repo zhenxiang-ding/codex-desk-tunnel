@@ -1,9 +1,10 @@
 import type { IncomingMessage } from 'node:http';
 import { CodexRequestTimings, spawnTimedCodex } from './codex-request-timing.ts';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { WebSocketServer, WebSocket } from 'ws';
 import type { codexTerminal } from './codex-terminal.ts';
+import { DomainError } from './errors.ts';
 
 // A private loopback connection gives the native TUI its normal app-server responses and lets Desk
 // record the same structured events. The credential belongs only to this TUI and never to the agent's shell.
@@ -28,6 +29,23 @@ export async function codexTerminalBridge(
   if (!address || typeof address === 'string') throw Error('Codex 终端地址不可用。');
   let child: ReturnType<typeof spawnTimedCodex> | undefined;
   let closed = false;
+  const localPrefix = `desk-${randomUUID()}-`;
+  let sequence = 0;
+  const pending = new Map<
+    string,
+    {
+      resolve: (value: unknown) => void;
+      reject: (error: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
+  const disconnect = () => {
+    for (const { reject, timer } of pending.values()) {
+      clearTimeout(timer);
+      reject(Error('Codex 终端连接已结束。'));
+    }
+    pending.clear();
+  };
   server.on('connection', (socket) => {
     if (closed || child) {
       socket.close(1008);
@@ -42,6 +60,23 @@ export async function codexTerminalBridge(
     lines.on('line', (line) => {
       if (closed) return;
       try {
+        const frame = JSON.parse(line);
+        if (!frame.method && typeof frame.id === 'string' && frame.id.startsWith(localPrefix)) {
+          const request = pending.get(frame.id);
+          if (request) {
+            pending.delete(frame.id);
+            clearTimeout(request.timer);
+            if (frame.error)
+              request.reject(
+                new DomainError(
+                  'terminal_message_rejected',
+                  String(frame.error.message).slice(0, 600),
+                ),
+              );
+            else request.resolve(frame.result);
+          }
+          return;
+        }
         observe(line, false);
         if (socket.readyState === WebSocket.OPEN) socket.send(line);
       } catch {
@@ -59,7 +94,10 @@ export async function codexTerminalBridge(
         failed();
       }
     });
-    socket.on('close', () => proc.stdin.end());
+    socket.on('close', () => {
+      disconnect();
+      proc.stdin.end();
+    });
   });
   return {
     args: [
@@ -70,9 +108,24 @@ export async function codexTerminalBridge(
       ...runtime.args.filter((arg) => arg !== '--no-daemon'),
     ],
     env: { ...runtime.env, CXDT_TUI_TOKEN: token },
+    request<T>(method: string, params: unknown): Promise<T> {
+      if (closed || !child?.stdin.writable)
+        return Promise.reject(new DomainError('terminal_inactive', 'Codex 终端连接尚未就绪。'));
+      const stream = child.stdin;
+      const id = localPrefix + ++sequence;
+      return new Promise<T>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          reject(Error('Codex 未确认发送结果，请查看会话记录。'));
+        }, 10000);
+        pending.set(id, { resolve: (value) => resolve(value as T), reject, timer });
+        stream.write(JSON.stringify({ id, method, params }) + '\n');
+      });
+    },
     close: () => {
       if (closed) return;
       closed = true;
+      disconnect();
       for (const ws of server.clients) ws.terminate();
       server.close();
       child?.kill();

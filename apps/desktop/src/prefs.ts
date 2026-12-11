@@ -31,7 +31,10 @@ export type Prefs = {
   // the computer's id, a line break and the folder's pathKey(), and the sessions with no project by the
   // computer's id and a line break.
   collapsedElsewhere: string[];
-  notify: { enabled: boolean; sound: boolean } & Record<NotifyKind, boolean>;
+  notify: { enabled: boolean; sound: boolean; quietDevices: string[] } & Record<
+    NotifyKind,
+    boolean
+  >;
   // `keys` holds only what the user changed, by action; an empty combination means none.
   shortcuts: { enabled: boolean; keys: Record<string, string> };
   connection: ConnectionWaits;
@@ -64,6 +67,7 @@ const defaults: Prefs = {
   notify: {
     enabled: true,
     sound: true,
+    quietDevices: [],
     done: true,
     failed: true,
     approval: true,
@@ -101,7 +105,11 @@ function read(saved: any = shared('prefs') ?? stored()): Prefs {
       collapsedProjects: strings(saved.collapsedProjects),
       elsewhereOpen: saved.elsewhereOpen === true,
       collapsedElsewhere: strings(saved.collapsedElsewhere),
-      notify: { ...defaults.notify, ...(typeof saved.notify === 'object' ? saved.notify : {}) },
+      notify: {
+        ...defaults.notify,
+        ...(typeof saved.notify === 'object' ? saved.notify : {}),
+        quietDevices: strings(saved.notify?.quietDevices),
+      },
       shortcuts: {
         enabled: saved.shortcuts?.enabled !== false,
         keys: Object.fromEntries(
@@ -181,3 +189,10 @@ export const usePrefs = () => useSyncExternalStore(onPrefs, getPrefs);
 
 export const toggled = (list: string[], value: string) =>
   list.includes(value) ? list.filter((item) => item !== value) : [...list, value];
+
+export function toggleQuietDevice(deviceId: string) {
+  setPrefs((prefs) => ({
+    ...prefs,
+    notify: { ...prefs.notify, quietDevices: toggled(prefs.notify.quietDevices, deviceId) },
+  }));
+}

@@ -87,7 +87,9 @@ test('Codex and upstream release numbers resolve to their own protocols', () => 
   assert.equal(protocolForRelease('0.1.9'), 36);
   assert.equal(protocolForRelease('0.1.10'), 36);
   assert.equal(protocolForRelease('0.1.11'), 37);
-  assert.equal(protocolForRelease('0.1.13'), PROTOCOL_VERSION);
+  assert.equal(protocolForRelease('0.1.13'), 38);
+  assert.equal(protocolForRelease('0.1.27'), 38);
+  assert.equal(protocolForRelease('0.1.28'), PROTOCOL_VERSION);
   assert.equal(protocolForRelease('0.1.2'), 31);
   assert.equal(protocolForRelease('0.1.1'), 30);
   assert.equal(protocolForRelease('0.1.0'), 29);
