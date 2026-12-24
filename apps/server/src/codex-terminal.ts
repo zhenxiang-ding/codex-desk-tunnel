@@ -7,6 +7,13 @@ import { mkdirSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { deviceTerms } from './device-terms.ts';
 import type { Execution } from './device-terms.ts';
+import { taskPlanSetting } from './codex-account.ts';
+
+export function codexWorkingDirectory(directory: string, sessionId: string) {
+  const cwd = join(directory, 'codex', sessionId);
+  mkdirSync(cwd, { recursive: true, mode: 0o700 });
+  return cwd;
+}
 
 // One cwd per desk session keeps the native /resume picker scoped to that session.
 export function codexTerminal(
@@ -15,10 +22,9 @@ export function codexTerminal(
   execution: Execution,
   sshBin: string,
   inherited: NodeJS.ProcessEnv = process.env,
-  terminalDefaults?: Partial<CodexConfig>,
+  terminalDefaults?: Partial<CodexConfig> & { enableTaskPlanByDefault?: boolean },
 ) {
-  const cwd = join(directory, 'codex', session.id);
-  mkdirSync(cwd, { recursive: true, mode: 0o700 });
+  const cwd = codexWorkingDirectory(directory, session.id);
   const terms = deviceTerms(execution, session.projectPath);
   const instructions = [
     `The project is on the user's connected ${terms.name} device at ${JSON.stringify(session.projectPath)}.`,
@@ -43,6 +49,7 @@ export function codexTerminal(
             permissions.approval_policy,
             '-c',
             'approvals_reviewer=' + JSON.stringify(permissions.approvals_reviewer),
+            ...(terminalDefaults.enableTaskPlanByDefault ? ['-c', `${taskPlanSetting}=true`] : []),
             ...(session.codex?.model ? ['--model', session.codex.model] : []),
             ...(session.codex?.effort
               ? ['-c', 'model_reasoning_effort=' + JSON.stringify(session.codex.effort)]

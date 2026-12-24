@@ -9,7 +9,7 @@ import { parseGoalAction, type GoalAction } from '@cc-desk-tunnel/protocol';
 import { codexTitle, readCodexCompaction, restoreCodexSessionInfo } from './codex-session-info.ts';
 import { CodexRequestTimings } from './codex-request-timing.ts';
 import { skillMention } from '@cc-desk-tunnel/protocol';
-import { codexTerminal } from './codex-terminal.ts';
+import { codexTerminal, codexWorkingDirectory } from './codex-terminal.ts';
 import {
   createReadStream,
   mkdirSync,
@@ -1539,7 +1539,9 @@ export function createProxyServer(options: ServerOptions) {
               execution,
               reach!.bin!,
               process.env,
-              (await codexAccount?.configuration()) ?? {},
+              (await codexAccount?.terminalConfiguration(
+                codexWorkingDirectory(store.directory, session.id),
+              )) ?? {},
             )
           : undefined;
       const cwd =

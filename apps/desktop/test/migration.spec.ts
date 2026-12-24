@@ -34,19 +34,20 @@ async function open(page: Page, terminal = false) {
     sequence: ++sequence,
     createdAt: now,
   });
-  const events = [
-    event({ type: 'codex.activity', shells: 1, agents: 2 }),
-    event({
-      type: 'codex.plan',
-      steps: [
-        { step: '已读配置', status: 'completed' },
-        { step: '检查变更', status: 'inProgress' },
-      ],
-    }),
-  ];
+  const events = [event({ type: 'codex.activity', shells: 1, agents: 2 })];
+  let publish!: (payload: EventPayload) => void;
   const requested: { type: string; text?: string; muted?: boolean }[] = [];
   await page.routeWebSocket('ws://127.0.0.1:18895/ws', (route) => {
     const send = (message: object) => route.send(JSON.stringify(message));
+    publish = (payload) => {
+      const entry = event(payload);
+      events.push(entry);
+      send({ type: 'session.event', event: entry });
+      if (payload.type === 'run.status' && payload.status === 'completed') {
+        session.activeRun = null;
+        send({ type: 'session.updated', session });
+      }
+    };
     route.onMessage((raw) => {
       const command = JSON.parse(String(raw));
       if (command.type === 'auth') {
@@ -117,21 +118,58 @@ async function open(page: Page, terminal = false) {
   await page.getByLabel('服务凭据', { exact: true }).fill('fixture-for-migration-tests-only');
   await page.getByRole('button', { name: '连接', exact: true }).click();
   await page.locator('.session-select').filter({ hasText: session.title }).click();
-  return requested;
+  return { requested, publish, connectionId };
 }
 
-test('session shows independent Shell, Agents and service badges, and the Codex plan', async ({
+test('a native plan expands automatically and retains its folded state across progress updates', async ({
   page,
 }) => {
-  await open(page);
+  const { publish, connectionId } = await open(page);
   const activities = page.getByRole('status', { name: '运行中的任务' });
   await expect(activities.locator('[data-kind]')).toHaveText(['1 Shell', '2 Agents', '1 后台服务']);
-  await page.getByText('任务清单 · 1/2 已完成').click();
-  await expect(page.getByText('检查变更', { exact: true })).toBeVisible();
+  const checklist = page.getByRole('region', { name: '任务清单' });
+  const toggle = checklist.getByRole('button');
+  const input = page.getByRole('textbox', { name: '消息' });
+  const steps = [
+    { step: '读取配置', status: 'inProgress' },
+    { step: '检查变更', status: 'pending' },
+  ] as const;
+  await input.focus();
+  await expect(checklist).toHaveCount(0);
+  publish({ type: 'codex.plan', steps: [...steps] });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(toggle).toContainText('0/2 已完成');
+  await expect(checklist.getByRole('listitem')).toHaveText(['读取配置', '检查变更']);
+  await expect(checklist.getByRole('img', { name: '进行中' })).toBeVisible();
+  await expect(input).toBeFocused();
+
+  await toggle.click();
+  publish({
+    type: 'codex.plan',
+    steps: [
+      { ...steps[0], status: 'completed' },
+      { ...steps[1], status: 'inProgress' },
+    ],
+  });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(toggle).toContainText('1/2 已完成');
+  await expect(toggle).toContainText('检查变更');
+  await expect(checklist.getByRole('list')).toBeHidden();
+  await toggle.click();
+  await expect(checklist.getByRole('img', { name: '已完成' })).toBeVisible();
+
+  publish({ type: 'codex.plan', steps: steps.map(({ step }) => ({ step, status: 'completed' })) });
+  await expect(toggle).toContainText('2/2 已完成');
+  publish({ type: 'codex.plan', steps: [] });
+  await expect(checklist).toHaveCount(0);
+  publish({ type: 'codex.plan', steps: [...steps] });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  publish({ type: 'run.status', status: 'completed', connectionId });
+  await expect(checklist).toHaveCount(0);
 });
 
 test('an idle terminal accepts graphical messages and can be taken over', async ({ page }) => {
-  const requested = await open(page, true);
+  const { requested } = await open(page, true);
   await page.getByRole('textbox', { name: '消息' }).fill('送到同一个终端');
   await page.getByRole('button', { name: '发送消息', exact: true }).click();
   await expect
@@ -145,7 +183,7 @@ test('an idle terminal accepts graphical messages and can be taken over', async 
 test('session mute reaches the service and Markdown export exposes scope and content', async ({
   page,
 }) => {
-  const requested = await open(page);
+  const { requested } = await open(page);
   const row = page.locator('.session-row').filter({ hasText: '迁移会话' });
   await row.click({ button: 'right' });
   await page.getByRole('menuitem', { name: '会话免打扰', exact: true }).click();

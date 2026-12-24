@@ -43,6 +43,15 @@ export function memoryPreference(read: {
     return null;
   return read.config.features?.memories ?? null;
 }
+export const taskPlanSetting = 'tools.update_plan.enabled';
+export function needsTaskPlanDefault(read: { origins?: Record<string, unknown> }) {
+  return !Object.hasOwn(read.origins ?? {}, taskPlanSetting);
+}
+
+type ConfigRead = {
+  config: Partial<CodexConfig> & { features?: { memories?: boolean } };
+  origins?: Record<string, unknown>;
+};
 // The CLI also returns built-in defaults. Only user/project/managed overrides should
 // take precedence over Desk Tunnel's default permission preset.
 export function configuredPermissions(read: {
@@ -287,12 +296,14 @@ export class CodexAccount {
         })),
         reloadUserConfig: true,
       });
-    const read = await this.rpc<{
-      config: Partial<CodexConfig> & { features?: { memories?: boolean } };
-      origins?: Record<string, unknown>;
-    }>('config/read', {
-      includeLayers: false,
-    });
+    return this.configValues(await this.rpc<ConfigRead>('config/read', { includeLayers: false }));
+  }
+  async terminalConfiguration(cwd: string) {
+    await this.start();
+    const read = await this.rpc<ConfigRead>('config/read', { includeLayers: false, cwd });
+    return { ...this.configValues(read), enableTaskPlanByDefault: needsTaskPlanDefault(read) };
+  }
+  private configValues(read: ConfigRead): CodexConfig {
     const config = configuredPermissions(read);
     const flat: Record<string, unknown> = {};
     for (const [key, schema] of Object.entries(codexConfigSchema.shape)) {

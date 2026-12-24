@@ -6,7 +6,7 @@ import { transcript } from '../../desktop/src/transcript.ts';
 import { codexTerminalBridge } from '../src/codex-terminal-bridge.ts';
 import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
@@ -16,7 +16,7 @@ import { randomUUID } from 'node:crypto';
 import { WebSocket } from 'ws';
 // Set CODEX_CLI_TEST_BIN to the pinned CLI executable. All model traffic goes to the loopback fixture.
 test(
-  'official Codex CLI config, chat, steering, durable resume and late background results',
+  'official Codex CLI config, chat, steering, background results and task plans',
   { skip: !process.env.CODEX_CLI_TEST_BIN, timeout: 100000 },
   async (t) => {
     const cli = resolve(process.env.CODEX_CLI_TEST_BIN),
@@ -94,6 +94,8 @@ test(
     let requests = 0;
     let beforeResponse;
     let nextTool;
+    const planTools = [];
+    let advertisedTools = [];
     let childMayReply;
     let releaseRunningShell;
     const inputs = [];
@@ -105,9 +107,11 @@ test(
         res.end();
         return;
       }
-      inputs.push(JSON.parse(Buffer.concat(body).toString()).input);
+      const payload = JSON.parse(Buffer.concat(body).toString());
+      inputs.push(payload.input);
+      advertisedTools = payload.tools ?? [];
       const call = ++requests;
-      const tool = nextTool;
+      const tool = nextTool ?? planTools.shift();
       nextTool = undefined;
       if (childMayReply && JSON.stringify(inputs.at(-1).at(-1)).includes('CHILD_FIXTURE'))
         await childMayReply;
@@ -544,6 +548,92 @@ test(
           assert.equal(timeline[tool].exitCode, 0);
           assert.match(timeline[tool].output, /SHELL_RESULT_FIXTURE/);
         }
+      }
+      const planCwd = join(root, 'plan');
+      mkdirSync(planCwd);
+      for (const statuses of [
+        ['in_progress', 'pending'],
+        ['completed', 'in_progress'],
+        ['completed', 'completed'],
+      ]) {
+        planTools.push({
+          name: 'update_plan',
+          arguments: JSON.stringify({
+            plan: ['Read configuration', 'Check changes'].map((step, index) => ({
+              step,
+              status: statuses[index],
+            })),
+          }),
+        });
+      }
+      const plans = [];
+      let planThread;
+      assert.equal(
+        await runCodexChat({
+          runtime: { cwd: planCwd, env, file: cli, args },
+          message: 'Track this work in steps',
+          messageId: randomUUID(),
+          signal: AbortSignal.timeout(10000),
+          bind: (id) => {
+            planThread = id;
+          },
+          usage: () => {},
+          approve: async () => false,
+          emit: (event) => {
+            if (event.type === 'codex.plan') plans.push(event.steps);
+          },
+        }),
+        'completed',
+      );
+      assert.deepEqual(
+        plans.map((steps) => steps.map(({ status }) => status)),
+        [
+          ['inProgress', 'pending'],
+          ['completed', 'inProgress'],
+          ['completed', 'completed'],
+        ],
+      );
+      assert.deepEqual(
+        plans[0].map(({ step }) => step),
+        ['Read configuration', 'Check changes'],
+      );
+      assert.ok(advertisedTools.some(({ name }) => name === 'update_plan'));
+      const planAccount = new CodexAccount(
+        () => {},
+        () =>
+          spawn(cli, [...args, 'app-server'], {
+            cwd: planCwd,
+            env,
+            stdio: ['pipe', 'pipe', 'ignore'],
+          }),
+      );
+      try {
+        assert.equal(
+          (await planAccount.terminalConfiguration(planCwd)).enableTaskPlanByDefault,
+          true,
+        );
+        appendFileSync(join(root, 'config.toml'), '\n[tools.update_plan]\nenabled = false\n');
+        assert.equal(
+          (await planAccount.terminalConfiguration(planCwd)).enableTaskPlanByDefault,
+          false,
+        );
+        assert.equal(
+          await runCodexChat({
+            runtime: { cwd: planCwd, env, file: cli, args },
+            thread: planThread,
+            message: 'Use the saved settings',
+            messageId: randomUUID(),
+            signal: AbortSignal.timeout(10000),
+            bind: (id) => assert.equal(id, planThread),
+            usage: () => {},
+            approve: async () => false,
+            emit: () => {},
+          }),
+          'completed',
+        );
+        assert.ok(!advertisedTools.some(({ name }) => name === 'update_plan'));
+      } finally {
+        planAccount.stop();
       }
     } finally {
       server.closeAllConnections();

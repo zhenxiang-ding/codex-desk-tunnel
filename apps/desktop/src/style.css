@@ -4764,30 +4764,76 @@ dialog:has(.codex-terminal) {
   display: block;
 }
 .codex-task-checklist {
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 6px 10px;
-  font-size: 0.9em;
+  max-width: 820px;
+  margin: 0 auto 8px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius);
+  background: var(--raised);
+  font-size: 13px;
 }
-.codex-task-checklist summary {
+.codex-task-checklist-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
   cursor: pointer;
+}
+.codex-task-checklist-toggle > svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  margin-inline-start: auto;
+  color: var(--muted);
+}
+.codex-task-current {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .codex-task-checklist ol {
   list-style: none;
-  padding: 0;
-  margin: 6px 0;
-  max-height: 160px;
-  overflow: auto;
+  padding: 0 10px 8px;
+  margin: 0;
+  max-height: min(168px, 25dvh);
+  overflow-y: auto;
 }
 .codex-task-checklist li {
   display: flex;
   align-items: start;
   gap: 8px;
   margin: 4px 0;
+  line-height: 18px;
 }
-.codex-task-checklist li svg {
+.codex-task-status {
+  display: inline-flex;
+  flex: none;
+  margin-top: 2px;
+  color: var(--muted);
+}
+.codex-task-status svg {
   width: 14px;
   height: 14px;
+}
+.codex-task-text {
+  overflow-wrap: anywhere;
+}
+.codex-task-checklist li[data-status='completed'] .codex-task-text {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+.codex-task-checklist li[data-status='inProgress'] {
+  font-weight: 600;
+}
+.codex-task-checklist li[data-status='inProgress'] .codex-task-status {
+  color: var(--accent);
 }
 .instructions-sync-list {
   padding-inline-start: 22px;

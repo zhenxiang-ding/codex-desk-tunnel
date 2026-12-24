@@ -1,7 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ArrowUp, Folder, Play, Plus, RefreshCw, Shrink, Square, SquareSlash } from 'lucide-react';
-import { describeCodexGoal, isWindowsPath, skillMention } from '@cc-desk-tunnel/protocol';
+import {
+  describeCodexGoal,
+  isWindowsPath,
+  runWorking,
+  skillMention,
+} from '@cc-desk-tunnel/protocol';
 import type {
   AccountQuota,
   CodexModel,
@@ -668,7 +673,13 @@ export default function Composer({
           ))}
         </div>
       )}
-      {plan?.type === 'codex.plan' && plan.steps.length > 0 && <TaskChecklist steps={plan.steps} />}
+      {plan?.type === 'codex.plan' && plan.steps.length > 0 && (
+        <TaskChecklist
+          key={`${session.id}/${session.activeRun?.id}`}
+          steps={plan.steps}
+          working={connected && runWorking(session.activeRun)}
+        />
+      )}
       <BackgroundActivity counts={activity} services={services} />
       <div className="composer-context">
         <button

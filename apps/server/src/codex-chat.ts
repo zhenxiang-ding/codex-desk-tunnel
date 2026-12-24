@@ -1,5 +1,10 @@
 import { CodexItems, type CodexItem } from './codex-items.ts';
-import { configuredPermissions, memoryPreference } from './codex-account.ts';
+import {
+  configuredPermissions,
+  memoryPreference,
+  needsTaskPlanDefault,
+  taskPlanSetting,
+} from './codex-account.ts';
 import { codexTitle, readCodexCompaction, titlePrompt } from './codex-session-info.ts';
 import { CodexRequestTimings, spawnTimedCodex } from './codex-request-timing.ts';
 import { DomainError } from './errors.ts';
@@ -79,6 +84,7 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
   let config: Partial<CodexConfig> & { features?: { memories?: boolean } } = {};
   let model: string | undefined;
   let memoryDefault = false;
+  let taskPlanDefault = false;
   // Time observed on the VPS between usage events, excluding tool execution and approval waits.
   let startedAt: number | null = null,
     elapsed = 0,
@@ -467,6 +473,7 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
             model: chat.choice?.model ?? config.model ?? undefined,
             config: {
               ...(memoryDefault && { 'features.memories': true }),
+              ...(taskPlanDefault && { [taskPlanSetting]: true }),
               ...(config.model_auto_compact_token_limit && {
                 model_auto_compact_token_limit: config.model_auto_compact_token_limit,
               }),
@@ -479,11 +486,12 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
         switch (sent.method) {
           case 'initialize':
             write({ method: 'initialized' });
-            request('config/read', { includeLayers: false });
+            request('config/read', { includeLayers: false, cwd: runtime.cwd });
             break;
           case 'config/read':
             config = configuredPermissions(result);
             memoryDefault = memoryPreference(result) === null;
+            taskPlanDefault = needsTaskPlanDefault(result);
             if (initialGoal && ['get', 'clear', 'pause'].includes(initialGoal.kind))
               goalRequest(initialGoal, chat.messageId);
             else if (thread || initialGoal) open();

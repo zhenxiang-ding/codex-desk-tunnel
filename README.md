@@ -1,6 +1,6 @@
 # Codex Desk Tunnel
 
-当前正式版本为 **v0.1.28**。客户端或服务端有新版时，左下角会显示蓝色更新按钮。手动检查请打开「设置 → 关于与更新」，服务重启后沿用原来的连接和会话。
+当前正式版本为 **v0.1.35**。客户端或服务端有新版时，左下角会显示蓝色更新按钮。手动检查请打开「设置 → 关于与更新」，服务重启后沿用原来的连接和会话。
 
 Codex CLI 在 Ubuntu VPS 上运行，通过 SSH 读写你选定的 Windows 项目。Windows 主动连接 VPS，项目文件留在本机。普通会话默认建在当前用户的“文档\Codex Desk Tunnel”。“常规”可调整 Codex 审批，“上下文与缓存”可配置空闲压缩，“全局说明”可编辑 VPS 的用户级 AGENTS.md。调用日志按标准短上下文 API 价格估算等价费用，计时取自 VPS 观察到的流式回复。[OpenAI 价格表](https://developers.openai.com/api/docs/pricing)
 
@@ -34,7 +34,7 @@ sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/zhenxiang-ding/code
 
 ### 用桌面客户端连接
 
-1. 下载并运行 [Codex Desk Tunnel Windows x64 安装包（.exe）](https://github.com/zhenxiang-ding/codex-desk-tunnel/releases/download/v0.1.28/Codex-Desk-Tunnel-Setup-0.1.28-x64.exe)，自带 OpenSSH、PowerShell 和 `cxdt`。
+1. 下载安装包并运行。安装包自带 OpenSSH、PowerShell 和 `cxdt`。 [Codex Desk Tunnel Windows x64 安装包（.exe）](https://github.com/zhenxiang-ding/codex-desk-tunnel/releases/download/v0.1.35/Codex-Desk-Tunnel-Setup-0.1.35-x64.exe)
 2. 添加服务，粘贴 VPS 显示的服务地址和服务凭据。选了自签证书时，也填入对应的证书指纹。
 3. 打开 **设置 → Codex CLI → 账号与额度**。若尚未登录，点 **用设备码登录 Codex**，在本机浏览器打开 OpenAI 授权页，输入桌面端显示的一次性设备码。浏览器确认后，客户端会自动读取 VPS 的账号状态。[OpenAI 无浏览器设备登录说明](https://developers.openai.com/codex/auth/#login-on-headless-devices)
 4. 添加 Windows 项目文件夹，创建或选择该项目的会话。在底部输入框直接发送“请通过 SSH 列出当前 Windows 项目的顶层文件，并报告项目路径”。桌面消息列表会显示 Codex 的回复、命令、工具结果和审批请求。关闭窗口后再打开同一会话可查看记录，下一轮继续同一个 Codex 线程。
@@ -54,7 +54,7 @@ cxdt
 
 登录时选刚才保存的 VPS 服务，按提示输入服务凭据。如果从 PowerShell 进入项目，第一行用 `Set-Location E:\Codex_default`。
 
-只用命令行时，从发布页下载 [Windows x64 终端客户端 ZIP](https://github.com/zhenxiang-ding/codex-desk-tunnel/releases/download/v0.1.28/cxdt-0.1.28-windows-x64.zip)，解压后在 `cxdt` 目录打开 PowerShell 并运行：
+只用命令行时，下载并解压终端客户端。在 `cxdt` 目录打开 PowerShell 后运行下方命令。 [Windows x64 终端客户端 ZIP](https://github.com/zhenxiang-ding/codex-desk-tunnel/releases/download/v0.1.35/cxdt-0.1.35-windows-x64.zip)
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
@@ -177,6 +177,7 @@ sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/zhenxiang-ding/code
 若宿主机上的部署目录已移动，可在 `enable-updates` 后填写之前输出的项目名和宿主机端口，例如 `enable-updates cc-desk-tunnel-abcd1234 8788`。脚本通过 Docker 项目标签定位运行中的 `proxy` 容器，核对端口和 Codex 配置后再操作。
 
 - **继续对话**：在本机打开原来的 Desk 会话，直接发送下一条消息。
+- Codex 为当前轮列出任务时，输入框上方会自动展开清单，并更新各步骤和完成数量。点击标题可折叠或展开。v0.1.35 服务端默认启用原生任务工具。VPS 的 Codex 配置可通过 `tools.update_plan.enabled = false` 关闭该工具。
 - **后台任务**：Codex 回复结束后，输入区仍显示该会话中运行的 Shell 和 Agent。Shell 输出和退出状态随原生事件更新到启动它的工具卡。后续轮次由 Codex CLI 决定。等待期间可以发送消息，也可以点「全部结束」停止这次运行。
 - **从历史轮次分叉**：结束当前运行后，点击所选消息下方的分叉图标「从此轮分叉」。新会话保留到该轮结束的上下文和回复。要修改那条消息再发送，可使用旁边的「编辑重发」。历史分叉需要 v0.1.32 或更新的客户端与服务端。
 - **遇到 `stdin is not a terminal`**：在 Windows Terminal 或 CMD 中按第 1 节用 `ssh -t` 登录 VPS，再逐条执行交互命令。可先在 VPS 执行 `tty`，确认输出是 `/dev/pts/…` 等终端设备。启动本机 `cxdt` 时也要使用交互终端。
