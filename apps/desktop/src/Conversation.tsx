@@ -82,7 +82,6 @@ type Live = {
   // a second answer.
   answered: (tool: Tool) => boolean;
   reply: (tool: Tool, allowed: boolean, answers?: Record<string, string>, plan?: PlanReply) => void;
-  reopenQuestion: (approvalId: string) => void;
   // The call belongs to the run going on now.
   current: (tool: Tool) => boolean;
   // The mode a plan approved is carried out in unless the user picks another.
@@ -255,21 +254,13 @@ function ToolRow({ tool, active, live }: { tool: Tool; active: boolean; live: Li
   const pictures = useMemo(() => (tool.output ? toolPictures(tool.output) : null), [tool.output]);
   const approval = live.canApprove(tool);
   const control = live.taskControl(tool);
-  // A question Claude asks is answered, not allowed or denied.
-  const questions = tool.name === 'AskUserQuestion' ? questionsOf(tool.input) : null;
-  if (approval && questions && codexQuestionsOf(tool.input))
-    return (
-      <button
-        type="button"
-        className="button"
-        onClick={() => live.reopenQuestion(tool.approvalId!)}
-      >
-        回答 Codex 的提问
-      </button>
-    );
+  const codexQuestions = tool.name === 'AskUserQuestion' ? codexQuestionsOf(tool.input) : null;
+  const questions =
+    codexQuestions ?? (tool.name === 'AskUserQuestion' ? questionsOf(tool.input) : null);
   if (approval && questions)
     return (
       <QuestionCard
+        codex={!!codexQuestions}
         questions={questions}
         busy={live.busy || live.answered(tool)}
         answer={(answers) => live.reply(tool, true, answers)}
@@ -679,6 +670,15 @@ function heldOpen(turns: Turn[], index: number) {
   return last > index && !turns[last].endedAt;
 }
 
+function hasWaitingQuestion(turn: Turn, live: Live) {
+  return turn.steps.some((step) => {
+    const items = step.kind === 'work' ? step.items : [step];
+    return items.some(
+      (item) => item.kind === 'tool' && item.name === 'AskUserQuestion' && live.canApprove(item),
+    );
+  });
+}
+
 // Claude's plan in its place in the turn. One whose input carries no plan is shown as any other call.
 function PlanStep({ tool, live, folded }: { tool: Tool; live: Live; folded?: boolean }) {
   const found = planOf(tool.input);
@@ -786,7 +786,7 @@ function TurnView({
           joined={turn.joined}
         />
       )}
-      {active || held || expanded || !folds
+      {active || held || expanded || !folds || hasWaitingQuestion(turn, live)
         ? steps()
         : turn.steps.length > 0 && (
             <>
@@ -1035,12 +1035,6 @@ export default function Conversation({
     now,
     busy,
     answered: (tool) => !!tool.approvalId && answered.has(tool.approvalId),
-    reopenQuestion: (approvalId) =>
-      setDismissedQuestions((current) => {
-        const remaining = new Set(current);
-        remaining.delete(approvalId);
-        return remaining;
-      }),
     canApprove: (tool) =>
       connected &&
       ownsRun &&
@@ -1163,32 +1157,15 @@ export default function Conversation({
     return () => observer.disconnect();
   }, [session?.id, findOpen]);
 
-  const pendingQuestion =
-    codex &&
-    connected &&
-    ownsRun &&
-    session?.activeRun &&
-    turns
-      .flatMap(({ steps }) =>
-        steps.flatMap((step) =>
-          step.kind === 'work' ? step.items : step.kind === 'tool' ? [step] : [],
-        ),
-      )
-      .find(
-        (step): step is Tool =>
-          step.kind === 'tool' &&
-          step.name === 'AskUserQuestion' &&
-          live.canApprove(step) &&
-          !dismissedQuestions.has(step.approvalId!) &&
-          !!codexQuestionsOf(step.input),
-      );
-  const nativeQuestions = pendingQuestion ? codexQuestionsOf(pendingQuestion.input) : null;
   const availableTextChoice = useMemo(() => textChoice(turns.at(-1)), [turns]);
   const textQuestion =
-    !pendingQuestion &&
     connected &&
     sendChoice &&
-    (!session?.activeRun || background || (terminalChat && session.activeRun.activity === 'idle'))
+    availableTextChoice &&
+    (!session?.activeRun ||
+      background ||
+      (terminalChat && session.activeRun.activity === 'idle')) &&
+    !turns.some((turn) => hasWaitingQuestion(turn, live))
       ? availableTextChoice
       : null;
   const [sentTextChoice, setSentTextChoice] = useState<string>();
@@ -1198,50 +1175,6 @@ export default function Conversation({
 
   return (
     <SearchExpanded.Provider value={searching}>
-      {pendingQuestion && nativeQuestions && (
-        <Modal
-          key={pendingQuestion.approvalId}
-          title="Codex 的提问"
-          onClose={() => {
-            setDismissedQuestions((current) => new Set(current).add(pendingQuestion.approvalId!));
-          }}
-        >
-          <QuestionCard
-            codex
-            questions={nativeQuestions}
-            busy={busy || live.answered(pendingQuestion)}
-            answer={(answers) => live.reply(pendingQuestion, true, answers)}
-            skip={() => live.reply(pendingQuestion, false)}
-          />
-        </Modal>
-      )}
-      {textQuestion &&
-        textQuestion.id !== sentTextChoice &&
-        !dismissedQuestions.has(textQuestion.id) && (
-          <Modal
-            key={textQuestion.id}
-            title="Codex 的提问"
-            onClose={() => dismissTextQuestion(textQuestion.id)}
-          >
-            <QuestionCard
-              codex
-              questions={[textQuestion]}
-              busy={busy}
-              answer={(answers) => {
-                if (answeringTextChoice.current || !sendChoice) return;
-                answeringTextChoice.current = true;
-                void sendChoice(answers[textQuestion.id])
-                  .then((sent) => {
-                    if (sent) setSentTextChoice(textQuestion.id);
-                  })
-                  .finally(() => {
-                    answeringTextChoice.current = false;
-                  });
-              }}
-              skip={() => dismissTextQuestion(textQuestion.id)}
-            />
-          </Modal>
-        )}
       {session && (
         <div className="conversation-tools">
           <span role="status">{copyStatus}</span>
@@ -1528,15 +1461,43 @@ export default function Conversation({
             </LinkPlace.Provider>
             {textQuestion &&
               textQuestion.id !== sentTextChoice &&
-              dismissedQuestions.has(textQuestion.id) && (
+              (dismissedQuestions.has(textQuestion.id) ? (
                 <button
                   type="button"
                   className="button secondary"
-                  onClick={() => live.reopenQuestion(textQuestion.id)}
+                  onClick={() =>
+                    setDismissedQuestions((current) => {
+                      const remaining = new Set(current);
+                      remaining.delete(textQuestion.id);
+                      return remaining;
+                    })
+                  }
                 >
                   回答 Codex 的提问
                 </button>
-              )}
+              ) : (
+                <Fold key={textQuestion.id} className="work" forced summary="等待回答">
+                  {() => (
+                    <QuestionCard
+                      codex
+                      questions={[textQuestion]}
+                      busy={busy}
+                      answer={(answers) => {
+                        if (answeringTextChoice.current || !sendChoice) return;
+                        answeringTextChoice.current = true;
+                        void sendChoice(answers[textQuestion.id])
+                          .then((sent) => {
+                            if (sent) setSentTextChoice(textQuestion.id);
+                          })
+                          .finally(() => {
+                            answeringTextChoice.current = false;
+                          });
+                      }}
+                      skip={() => dismissTextQuestion(textQuestion.id)}
+                    />
+                  )}
+                </Fold>
+              ))}
             {session.activeRun && background && !codex && (
               <div className="background-tasks">
                 <div className="run-indicator" role="status">

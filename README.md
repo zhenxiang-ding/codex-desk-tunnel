@@ -1,6 +1,6 @@
 # Codex Desk Tunnel
 
-当前正式版本为 **v0.1.38**。客户端或服务端有新版时，左下角会显示蓝色更新按钮。手动检查请打开「设置 → 关于与更新」，服务重启后沿用原来的连接和会话。
+当前正式版本为 **v0.1.39**。客户端或服务端有新版时，左下角会显示蓝色更新按钮。手动检查请打开「设置 → 关于与更新」，服务重启后沿用原来的连接和会话。
 
 Codex CLI 在 Ubuntu VPS 上运行，通过 SSH 读写你选定的 Windows 项目。Windows 主动连接 VPS，项目文件留在本机。普通会话默认建在当前用户的“文档\Codex Desk Tunnel”。“常规”可调整 Codex 审批，“上下文与缓存”可配置空闲压缩，“全局说明”可编辑 VPS 的用户级 AGENTS.md。调用日志按标准短上下文 API 价格估算等价费用，计时取自 VPS 观察到的流式回复。[OpenAI 价格表](https://developers.openai.com/api/docs/pricing)
 
@@ -34,7 +34,7 @@ sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/zhenxiang-ding/code
 
 ### 用桌面客户端连接
 
-1. 下载安装包并运行。安装包自带 OpenSSH、PowerShell 和 `cxdt`。 [Codex Desk Tunnel Windows x64 安装包（.exe）](https://github.com/zhenxiang-ding/codex-desk-tunnel/releases/download/v0.1.38/Codex-Desk-Tunnel-Setup-0.1.38-x64.exe)
+1. 下载安装包并运行。安装包自带 OpenSSH、PowerShell 和 `cxdt`。 [Codex Desk Tunnel Windows x64 安装包（.exe）](https://github.com/zhenxiang-ding/codex-desk-tunnel/releases/download/v0.1.39/Codex-Desk-Tunnel-Setup-0.1.39-x64.exe)
 2. 添加服务，粘贴 VPS 显示的服务地址和服务凭据。选了自签证书时，也填入对应的证书指纹。
 3. 打开 **设置 → Codex CLI → 账号与额度**。若尚未登录，点 **用设备码登录 Codex**，在本机浏览器打开 OpenAI 授权页，输入桌面端显示的一次性设备码。浏览器确认后，客户端会自动读取 VPS 的账号状态。[OpenAI 无浏览器设备登录说明](https://developers.openai.com/codex/auth/#login-on-headless-devices)
 4. 添加 Windows 项目文件夹，创建或选择该项目的会话。在底部输入框直接发送“请通过 SSH 列出当前 Windows 项目的顶层文件，并报告项目路径”。桌面消息列表会显示 Codex 的回复、命令、工具结果和审批请求。关闭窗口后再打开同一会话可查看记录，下一轮继续同一个 Codex 线程。
@@ -54,7 +54,7 @@ cxdt
 
 登录时选刚才保存的 VPS 服务，按提示输入服务凭据。如果从 PowerShell 进入项目，第一行用 `Set-Location E:\Codex_default`。
 
-只用命令行时，下载并解压终端客户端。在 `cxdt` 目录打开 PowerShell 后运行下方命令。 [Windows x64 终端客户端 ZIP](https://github.com/zhenxiang-ding/codex-desk-tunnel/releases/download/v0.1.38/cxdt-0.1.38-windows-x64.zip)
+只用命令行时，下载并解压终端客户端。在 `cxdt` 目录打开 PowerShell 后运行下方命令。 [Windows x64 终端客户端 ZIP](https://github.com/zhenxiang-ding/codex-desk-tunnel/releases/download/v0.1.39/cxdt-0.1.39-windows-x64.zip)
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1

@@ -142,7 +142,7 @@ async function open(page: Page, terminal = false) {
 }
 
 for (const terminal of [false, true]) {
-  test(`native questions display and submit exact options in ${terminal ? 'terminal' : 'chat'} sessions`, async ({
+  test(`native question cards open inline and submit exact options in ${terminal ? 'terminal' : 'chat'} sessions`, async ({
     page,
   }) => {
     const { requested, publish } = await open(page, terminal);
@@ -165,20 +165,20 @@ for (const terminal of [false, true]) {
       target: 'Linux',
     });
     publish({ type: 'approval.requested', toolId: 'question-tool', approvalId });
-    const dialog = page.getByRole('dialog', { name: 'Codex 的提问' });
-    await expect(dialog).toBeVisible();
-    await expect(dialog.getByRole('radio')).toHaveCount(4);
+    const card = page
+      .locator('.transcript .work[open]')
+      .getByRole('form', { name: 'Codex 的提问' });
+    await expect(card).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(card.getByRole('radio')).toHaveCount(4);
     for (const [index, label] of labels.entries()) {
-      await expect(dialog.getByRole('radio').nth(index)).toHaveAccessibleName(label);
-      await expect(dialog.getByRole('radio').nth(index)).toContainText(`Route ${index + 1}`);
+      await expect(card.getByRole('radio').nth(index)).toHaveAccessibleName(label);
+      await expect(card.getByRole('radio').nth(index)).toContainText(`Route ${index + 1}`);
     }
-    await page.keyboard.press('Escape');
-    await expect(dialog).toHaveCount(0);
-    await page.getByRole('button', { name: '回答 Codex 的提问' }).click();
-    const submit = dialog.getByRole('button', { name: '提交回答' });
+    const submit = card.getByRole('button', { name: '提交回答' });
     await expect(submit).toBeDisabled();
-    await dialog.getByRole('radio', { name: labels[1], exact: true }).click();
-    const note = dialog.getByLabel('其他回答：What now?');
+    await card.getByRole('radio', { name: labels[1], exact: true }).click();
+    const note = card.getByLabel('其他回答：What now?');
     await expect(note).toHaveAttribute('type', 'password');
     await note.fill('Use staging');
     await submit.click();
@@ -189,11 +189,11 @@ for (const terminal of [false, true]) {
         answers: { route: labels[1], note: 'Use staging' },
       });
     publish({ type: 'approval.resolved', approvalId, allowed: true });
-    await expect(dialog).toHaveCount(0);
+    await expect(card).toHaveCount(0);
   });
 }
 
-test('a completed Codex reply with four text options opens a dialog and sends the selected option', async ({
+test('a completed Codex reply with four text options opens an inline card and sends the selected option', async ({
   page,
 }) => {
   const { requested, publish, connectionId } = await open(page);
@@ -210,19 +210,21 @@ test('a completed Codex reply with four text options opens a dialog and sends th
     text: '请选择一项操作。\n\n- 预览\n- 保存草稿\n- 生成报告\n- 稍后处理',
   });
   publish({ type: 'text.delta', messageId: randomUUID(), text: '请在上方选择一项。' });
-  const dialog = page.getByRole('dialog', { name: 'Codex 的提问' });
-  await expect(dialog).toHaveCount(0);
+  const card = page.locator('.transcript .work[open]').getByRole('form', { name: 'Codex 的提问' });
+  await expect(card).toHaveCount(0);
   publish({ type: 'run.status', status: 'completed', connectionId });
-  await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole('radio')).toHaveText(['预览', '保存草稿', '生成报告', '稍后处理']);
-  await page.keyboard.press('Escape');
+  await expect(card).toBeVisible();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(card.getByRole('radio')).toHaveText(['预览', '保存草稿', '生成报告', '稍后处理']);
+  await card.getByRole('button', { name: '不回答' }).click();
+  await expect(card).toHaveCount(0);
   await page.getByRole('button', { name: '回答 Codex 的提问' }).click();
-  await dialog.getByRole('radio', { name: '保存草稿' }).click();
-  await dialog.getByRole('button', { name: '提交回答' }).click();
+  await card.getByRole('radio', { name: '保存草稿' }).click();
+  await card.getByRole('button', { name: '提交回答' }).click();
   await expect
     .poll(() => requested.find(({ type }) => type === 'message.send'))
     .toMatchObject({ text: '我选择：保存草稿' });
-  await expect(dialog).toHaveCount(0);
+  await expect(card).toHaveCount(0);
 });
 
 test('an ordinary Markdown list stays in the conversation', async ({ page }) => {
@@ -240,7 +242,7 @@ test('an ordinary Markdown list stays in the conversation', async ({ page }) => 
   });
   publish({ type: 'run.status', status: 'completed', connectionId });
   await expect(page.getByText('生成报告', { exact: true })).toBeVisible();
-  await expect(page.getByRole('dialog', { name: 'Codex 的提问' })).toHaveCount(0);
+  await expect(page.getByRole('form', { name: 'Codex 的提问' })).toHaveCount(0);
 });
 
 test('the file button badge follows native shells, agents and managed services', async ({

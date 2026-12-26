@@ -40,8 +40,7 @@ export function codexQuestionsOf(input: string): Question[] | null {
   }
 }
 
-// Claude's question with its choices. Every question also takes an answer in the user's own words, as the
-// official interface does. Answers go back keyed by the question's text; several choices are joined.
+// The inline form uses the question ID when supplied by Codex, or Claude's question text otherwise.
 export default function QuestionCard({
   questions,
   busy,
