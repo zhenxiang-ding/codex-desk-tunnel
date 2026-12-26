@@ -1282,8 +1282,8 @@ export function App({
       show(response.sessionId);
     });
   }
-  async function send(text = draft) {
-    if (!selected || !text.trim() || inputDisabled) return;
+  async function send(text = draft, clearDraft = true) {
+    if (!selected || !text.trim() || inputDisabled) return false;
     const sessionId = selected.id;
     const run = selected.activeRun;
     const steerRunId =
@@ -1296,10 +1296,13 @@ export function App({
         ? run.id
         : undefined;
     setSlashOpen(false);
+    let sent = false;
     await act(async () => {
       await client.request({ type: 'message.send', sessionId, text, scenario, steerRunId });
-      setDraft(sessionId, '');
+      sent = true;
+      if (clearDraft) setDraft(sessionId, '');
     });
+    return sent;
   }
   // Takes up the last turn, which was stopped or cut off, without the user writing anything.
   function resume() {
@@ -2231,6 +2234,11 @@ export function App({
                 });
               }}
               stop={stopRun}
+              sendChoice={
+                codexMode && (!away || remote)
+                  ? (text) => send(`我选择：${text}`, false)
+                  : undefined
+              }
               replyApproval={async (runId, approvalId, allowed, answers, plan) => {
                 let sent = false;
                 await act(async () => {

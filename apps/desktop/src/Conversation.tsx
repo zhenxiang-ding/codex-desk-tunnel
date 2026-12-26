@@ -42,6 +42,7 @@ import type { HistoryState, TaskProgress } from './client.ts';
 import { RunStatus, TaskLine, terminalState } from './RunStatus.tsx';
 import type { Clock } from './RunStatus.tsx';
 import QuestionCard, { codexQuestionsOf, questionsOf } from './QuestionCard.tsx';
+import { textChoice } from './text-choice.ts';
 import PlanCard, { feedbackOf } from './PlanCard.tsx';
 import type { PlanOutcome } from './PlanCard.tsx';
 import { conversation, isPlan, planOf } from './transcript.ts';
@@ -848,6 +849,7 @@ export default function Conversation({
   newSession,
   loadEarlier,
   replyApproval,
+  sendChoice,
   stopTask,
   backgroundTask,
   stop,
@@ -894,6 +896,7 @@ export default function Conversation({
     plan?: PlanReply,
     // Whether the answer reached the service.
   ) => Promise<boolean>;
+  sendChoice?: (text: string) => Promise<boolean>;
   edit?: (messageId: string, text: string, deliveryStatus?: Text['delivery']) => void;
   historicalEdit?: boolean;
   forkHere?: (messageId: string) => void;
@@ -1180,6 +1183,18 @@ export default function Conversation({
           !!codexQuestionsOf(step.input),
       );
   const nativeQuestions = pendingQuestion ? codexQuestionsOf(pendingQuestion.input) : null;
+  const availableTextChoice = useMemo(() => textChoice(turns.at(-1)), [turns]);
+  const textQuestion =
+    !pendingQuestion &&
+    connected &&
+    sendChoice &&
+    (!session?.activeRun || background || (terminalChat && session.activeRun.activity === 'idle'))
+      ? availableTextChoice
+      : null;
+  const [sentTextChoice, setSentTextChoice] = useState<string>();
+  const answeringTextChoice = useRef(false);
+  const dismissTextQuestion = (id: string) =>
+    setDismissedQuestions((current) => new Set(current).add(id));
 
   return (
     <SearchExpanded.Provider value={searching}>
@@ -1200,6 +1215,33 @@ export default function Conversation({
           />
         </Modal>
       )}
+      {textQuestion &&
+        textQuestion.id !== sentTextChoice &&
+        !dismissedQuestions.has(textQuestion.id) && (
+          <Modal
+            key={textQuestion.id}
+            title="Codex 的提问"
+            onClose={() => dismissTextQuestion(textQuestion.id)}
+          >
+            <QuestionCard
+              codex
+              questions={[textQuestion]}
+              busy={busy}
+              answer={(answers) => {
+                if (answeringTextChoice.current || !sendChoice) return;
+                answeringTextChoice.current = true;
+                void sendChoice(answers[textQuestion.id])
+                  .then((sent) => {
+                    if (sent) setSentTextChoice(textQuestion.id);
+                  })
+                  .finally(() => {
+                    answeringTextChoice.current = false;
+                  });
+              }}
+              skip={() => dismissTextQuestion(textQuestion.id)}
+            />
+          </Modal>
+        )}
       {session && (
         <div className="conversation-tools">
           <span role="status">{copyStatus}</span>
@@ -1484,6 +1526,17 @@ export default function Conversation({
                 />
               ))}
             </LinkPlace.Provider>
+            {textQuestion &&
+              textQuestion.id !== sentTextChoice &&
+              dismissedQuestions.has(textQuestion.id) && (
+                <button
+                  type="button"
+                  className="button secondary"
+                  onClick={() => live.reopenQuestion(textQuestion.id)}
+                >
+                  回答 Codex 的提问
+                </button>
+              )}
             {session.activeRun && background && !codex && (
               <div className="background-tasks">
                 <div className="run-indicator" role="status">

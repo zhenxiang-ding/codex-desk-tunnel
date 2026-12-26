@@ -193,6 +193,56 @@ for (const terminal of [false, true]) {
   });
 }
 
+test('a completed Codex reply with four text options opens a dialog and sends the selected option', async ({
+  page,
+}) => {
+  const { requested, publish, connectionId } = await open(page);
+  publish({
+    type: 'message.user',
+    messageId: randomUUID(),
+    text: '请让我在四种方案中选择一项',
+    scenario: 'chat',
+  });
+  publish({ type: 'text.delta', messageId: randomUUID(), text: '我会打开四选一提问。' });
+  publish({
+    type: 'text.delta',
+    messageId: randomUUID(),
+    text: '请选择一项操作。\n\n- 预览\n- 保存草稿\n- 生成报告\n- 稍后处理',
+  });
+  publish({ type: 'text.delta', messageId: randomUUID(), text: '请在上方选择一项。' });
+  const dialog = page.getByRole('dialog', { name: 'Codex 的提问' });
+  await expect(dialog).toHaveCount(0);
+  publish({ type: 'run.status', status: 'completed', connectionId });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('radio')).toHaveText(['预览', '保存草稿', '生成报告', '稍后处理']);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: '回答 Codex 的提问' }).click();
+  await dialog.getByRole('radio', { name: '保存草稿' }).click();
+  await dialog.getByRole('button', { name: '提交回答' }).click();
+  await expect
+    .poll(() => requested.find(({ type }) => type === 'message.send'))
+    .toMatchObject({ text: '我选择：保存草稿' });
+  await expect(dialog).toHaveCount(0);
+});
+
+test('an ordinary Markdown list stays in the conversation', async ({ page }) => {
+  const { publish, connectionId } = await open(page);
+  publish({
+    type: 'message.user',
+    messageId: randomUUID(),
+    text: '总结做完的工作',
+    scenario: 'chat',
+  });
+  publish({
+    type: 'text.delta',
+    messageId: randomUUID(),
+    text: '已经完成这些工作：\n\n1. 预览\n2. 保存草稿\n3. 生成报告',
+  });
+  publish({ type: 'run.status', status: 'completed', connectionId });
+  await expect(page.getByText('生成报告', { exact: true })).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Codex 的提问' })).toHaveCount(0);
+});
+
 test('the file button badge follows native shells, agents and managed services', async ({
   page,
 }) => {
