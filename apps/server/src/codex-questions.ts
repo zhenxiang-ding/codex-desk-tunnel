@@ -3,8 +3,17 @@ import type { CodexQuestions, EventPayload } from '@cc-desk-tunnel/protocol';
 import { DomainError } from './errors.ts';
 
 export const questionFeature = 'features.default_mode_request_user_input';
+export const questionServer = 'cxdt_interaction';
+export const questionTool = 'ask_user';
 export const questionInstructions =
-  'When the user asks for a choice dialog, or you need a decision before continuing, call the native request_user_input tool with the actual options and explanations. Wait for the answer before acting on that decision.';
+  'When the user asks for a choice dialog, or a decision is needed before continuing, call request_user_input if available. Otherwise call ask_user from the cxdt_interaction MCP server (discover it with tool search if necessary). Pass the actual options in order, then wait for the tool result. A list in assistant text cannot collect a tool answer. If neither tool is available and a dialog was requested, say that the dialog is unavailable.';
+
+export type AskCodexQuestion = (
+  toolId: string,
+  questions: CodexQuestions,
+  blocking: boolean,
+  signal: AbortSignal,
+) => Promise<Record<string, string> | undefined>;
 
 export type PendingCodexQuestions = Map<
   string,

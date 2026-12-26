@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { EventPayload } from '@cc-desk-tunnel/protocol';
+import { questionServer, questionTool } from './codex-questions.ts';
 
 export interface CodexItem {
   type: string;
@@ -125,6 +126,7 @@ export class CodexItems {
     chunks(value, (text) => this.emit({ type: 'tool.output', toolId: id, stream: 'stdout', text }));
   }
   item(i: CodexItem, done: boolean) {
+    if (i.type === 'mcpToolCall' && i.server === questionServer && i.tool === questionTool) return;
     this.trackActivity(i, done);
     if (['agentMessage', 'plan', 'reasoning'].includes(i.type)) {
       if (done) {

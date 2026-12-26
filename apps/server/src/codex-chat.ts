@@ -24,10 +24,14 @@ import {
   type CodexTokens,
   type TurnStats,
   type EventPayload,
-  type CodexQuestions,
 } from '@cc-desk-tunnel/protocol';
 import type { codexTerminal } from './codex-terminal.ts';
-import { nativeQuestionResponse, questionFeature } from './codex-questions.ts';
+import {
+  nativeQuestionResponse,
+  questionFeature,
+  type AskCodexQuestion,
+} from './codex-questions.ts';
+import { startCodexQuestionTool } from './codex-question-mcp.ts';
 
 type Runtime = Pick<ReturnType<typeof codexTerminal>, 'args' | 'file' | 'cwd' | 'env'> & {
   instructions?: string;
@@ -53,12 +57,7 @@ interface Chat {
   usage: (tokens: CodexTokens) => void;
   emit: (event: EventPayload) => void;
   approve: (id: string, reason: string) => Promise<boolean>;
-  ask?: (
-    toolId: string,
-    questions: CodexQuestions,
-    blocking: boolean,
-    signal: AbortSignal,
-  ) => Promise<Record<string, string> | undefined>;
+  ask?: AskCodexQuestion;
   waiting?: (background: boolean) => void;
   goalControls?: {
     goal?: (action: GoalAction, messageId: string) => void;
@@ -84,7 +83,25 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
     return 'completed';
   }
   const timings = new CodexRequestTimings();
-  const child = spawnTimedCodex(runtime, timings);
+  const ask = chat.ask;
+  const tool =
+    ask && !chat.compact
+      ? await startCodexQuestionTool(
+          (id, questions, blocking, request) =>
+            ask(id, questions, blocking, AbortSignal.any([request, signal])),
+          emit,
+        )
+      : undefined;
+  let child: ReturnType<typeof spawnTimedCodex>;
+  try {
+    child = spawnTimedCodex(
+      tool ? { ...runtime, args: [...runtime.args, ...tool.args] } : runtime,
+      timings,
+    );
+  } catch (error) {
+    tool?.close();
+    throw error;
+  }
   const lines = createInterface({ input: child.stdout });
   const write = (frame: unknown) => {
     if (!child.stdin.destroyed && !child.stdin.writableEnded)
@@ -795,6 +812,7 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
       return 'completed';
     throw failure ?? new Error('Codex 在本轮完成前断开了连接。');
   } finally {
+    tool?.close();
     for (const question of nativeQuestions.values()) question.abort();
     if (chat.goalControls) {
       delete chat.goalControls.goal;

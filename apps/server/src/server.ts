@@ -1,6 +1,7 @@
 import { CodexCommandView } from './codex-command-view.ts';
 import { codexTerminalBridge } from './codex-terminal-bridge.ts';
 import { codexTerminalEvents } from './codex-terminal-events.ts';
+import { startCodexQuestionTool } from './codex-question-mcp.ts';
 import {
   nativeQuestionResponse,
   requestCodexAnswers,
@@ -1538,6 +1539,7 @@ export function createProxyServer(options: ServerOptions) {
     const commandLabel = slash ? { codexCommand: slash.split(' ', 1)[0] } : {};
     terminals.set(current.sessionId, current);
     let bridge: Awaited<ReturnType<typeof codexTerminalBridge>> | undefined;
+    let questionTool: Awaited<ReturnType<typeof startCodexQuestionTool>> | undefined;
     const terminalQuestions = new Map<string | number, AbortController>();
     try {
       const { NativeTerminal, terminalArguments, terminalEnvironment } =
@@ -1588,7 +1590,37 @@ export function createProxyServer(options: ServerOptions) {
       }
       const originalThread = store.codexThread(session.id);
       if (codex) {
-        codex.args.push(...codexMcpArgs(device));
+        let nativeActivity: TerminalActivity = 'idle';
+        const updateActivity = () => {
+          const waits = [...(current.codexQuestions?.values() ?? [])].some(
+            (question) => question.blocking,
+          );
+          const activity = waits ? 'waiting' : nativeActivity;
+          if (activity === current.continued.activity) return;
+          current.continued.activity = activity;
+          emit(current, {
+            type: 'run.status',
+            status: 'running',
+            surface: 'terminal',
+            activity,
+            ...commandLabel,
+            connectionId: peer.id,
+          });
+        };
+        questionTool = await startCodexQuestionTool(
+          (toolId, questions, blocking, signal) =>
+            requestCodexAnswers(
+              (current.codexQuestions ??= new Map()),
+              toolId,
+              questions,
+              blocking,
+              signal,
+              (event) => emit(current, event),
+              updateActivity,
+            ),
+          (event) => emit(current, event),
+        );
+        codex.args.push(...codexMcpArgs(device), ...questionTool.args);
         const timings = new CodexRequestTimings();
         const observe = codexTerminalEvents(
           codex.cwd,
@@ -1607,16 +1639,8 @@ export function createProxyServer(options: ServerOptions) {
             emit(current, event);
           },
           (activity) => {
-            if (activity === current.continued.activity) return;
-            current.continued.activity = activity;
-            emit(current, {
-              type: 'run.status',
-              status: 'running',
-              surface: 'terminal',
-              activity,
-              ...commandLabel,
-              connectionId: peer.id,
-            });
+            nativeActivity = activity;
+            updateActivity();
           },
           (messageId, path, scope) =>
             track(
@@ -1723,6 +1747,7 @@ export function createProxyServer(options: ServerOptions) {
             });
         },
         async (exitCode) => {
+          questionTool?.close();
           if (terminals.get(current.sessionId) !== current) return;
           for (const lifetime of terminalQuestions.values()) lifetime.abort();
           for (const messageId of current.codexInput?.pending ?? [])
@@ -1800,6 +1825,7 @@ export function createProxyServer(options: ServerOptions) {
       return current;
     } catch {
       current.commandView?.dispose();
+      questionTool?.close();
       bridge?.close();
       await current.process?.close();
       if (!current.process) {

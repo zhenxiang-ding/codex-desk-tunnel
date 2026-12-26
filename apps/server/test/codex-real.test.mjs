@@ -4,6 +4,7 @@ import { SessionStore } from '../src/store.ts';
 import { runCodexChat } from '../src/codex-chat.ts';
 import { transcript } from '../../desktop/src/transcript.ts';
 import { codexTerminalBridge } from '../src/codex-terminal-bridge.ts';
+import { requestCodexAnswers } from '../src/codex-questions.ts';
 import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { appendFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -111,7 +112,8 @@ test(
       inputs.push(payload.input);
       advertisedTools = payload.tools ?? [];
       const call = ++requests;
-      const tool = nextTool ?? planTools.shift();
+      const scripted = nextTool ?? planTools.shift();
+      const tool = typeof scripted === 'function' ? scripted(advertisedTools) : scripted;
       nextTool = undefined;
       if (childMayReply && JSON.stringify(inputs.at(-1).at(-1)).includes('CHILD_FIXTURE'))
         await childMayReply;
@@ -720,6 +722,109 @@ test(
       assert.match(JSON.stringify(answer), /Preview, then publish/);
       assert.match(JSON.stringify(answer), /user_note: Use the test environment/);
       assert.doesNotMatch(JSON.stringify(questionEvents), /Use the test environment/);
+
+      // A resumed conversation with the built-in question tool disabled can still ask through a real MCP call.
+      // The model receives the choice in that call's output, with the original prompt as the only new user item.
+      let previousThread;
+      assert.equal(
+        await runCodexChat({
+          runtime: { cwd: questionCwd, env, file: cli, args },
+          message: 'Prepare an existing thread for the question fixture',
+          messageId: randomUUID(),
+          signal: AbortSignal.timeout(15000),
+          bind: (id) => {
+            previousThread = id;
+          },
+          usage: () => {},
+          approve: async () => false,
+          emit: () => {},
+        }),
+        'completed',
+      );
+
+      let advertisedQuestion;
+      nextTool = (tools) => {
+        for (const definition of tools) {
+          if (definition.name?.endsWith('__ask_user'))
+            advertisedQuestion = { name: definition.name };
+          else if (definition.tools?.some(({ name }) => name === 'ask_user'))
+            advertisedQuestion = { name: 'ask_user', namespace: definition.name };
+        }
+        if (advertisedQuestion)
+          return {
+            ...advertisedQuestion,
+            arguments: JSON.stringify({
+              questions: [{ id: 'choice', question: 'What now?', options }],
+            }),
+          };
+      };
+      const mcpEvents = [];
+      const pendingQuestions = new Map();
+      const choose = 'Let me choose a route using the connected tool';
+      const first = inputs.length;
+      assert.equal(
+        await runCodexChat({
+          runtime: {
+            cwd: questionCwd,
+            env,
+            file: cli,
+            args: [...args, '-c', 'features.default_mode_request_user_input=false'],
+          },
+          thread: previousThread,
+          message: choose,
+          messageId: randomUUID(),
+          signal: AbortSignal.timeout(15000),
+          bind: (id) => assert.equal(id, previousThread),
+          usage: () => {},
+          approve: async () => false,
+          ask: (_id, questions, blocking, signal) => {
+            assert.equal(blocking, true);
+            assert.deepEqual(questions[0].options, options);
+            assert.equal(questions[0].isOther, true);
+            return requestCodexAnswers(
+              pendingQuestions,
+              _id,
+              questions,
+              blocking,
+              signal,
+              (event) => {
+                mcpEvents.push(event);
+                if (event.type === 'approval.requested') {
+                  setImmediate(() => {
+                    assert.equal(inputs.length, first + 1);
+                    pendingQuestions.get(event.approvalId).reply(true, { choice: choices[2] });
+                  });
+                }
+              },
+            );
+          },
+          emit: (event) => mcpEvents.push(event),
+        }),
+        'completed',
+      );
+      assert.ok(
+        advertisedQuestion,
+        JSON.stringify(
+          advertisedTools.map(({ type, name, tools }) => ({
+            type,
+            name,
+            tools: tools?.map(({ name }) => name),
+          })),
+        ),
+      );
+      const calls = inputs.slice(first);
+      assert.equal(calls.length, 2);
+      const toolResult = calls[1].findLast(({ type }) => type === 'function_call_output');
+      assert.match(JSON.stringify(toolResult), /Publish as a draft/);
+      assert.equal(pendingQuestions.size, 0);
+      assert.equal(mcpEvents.filter(({ type }) => type === 'approval.resolved').length, 1);
+      const userItems = (input) => input.filter(({ role }) => role === 'user');
+      assert.deepEqual(userItems(calls[1]), userItems(calls[0]));
+      assert.match(JSON.stringify(userItems(calls[1]).at(-1)), /Let me choose a route/);
+      assert.deepEqual(
+        mcpEvents.filter(({ type }) => type === 'tool.requested').map(({ name }) => name),
+        ['AskUserQuestion'],
+      );
     } finally {
       server.closeAllConnections();
       server.close();

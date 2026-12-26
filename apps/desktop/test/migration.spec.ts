@@ -188,12 +188,13 @@ for (const terminal of [false, true]) {
         allowed: true,
         answers: { route: labels[1], note: 'Use staging' },
       });
+    expect(requested.some(({ type }) => type === 'message.send')).toBe(false);
     publish({ type: 'approval.resolved', approvalId, allowed: true });
     await expect(card).toHaveCount(0);
   });
 }
 
-test('a completed Codex reply with four text options opens an inline card and sends the selected option', async ({
+test('a completed text-only question stays a reply without sending a follow-up', async ({
   page,
 }) => {
   const { requested, publish, connectionId } = await open(page);
@@ -209,22 +210,16 @@ test('a completed Codex reply with four text options opens an inline card and se
     messageId: randomUUID(),
     text: '请选择一项操作。\n\n- 预览\n- 保存草稿\n- 生成报告\n- 稍后处理',
   });
-  publish({ type: 'text.delta', messageId: randomUUID(), text: '请在上方选择一项。' });
+  const closing = '请在上方选择一项。';
+  publish({ type: 'text.delta', messageId: randomUUID(), text: closing });
   const card = page.locator('.transcript .work[open]').getByRole('form', { name: 'Codex 的提问' });
   await expect(card).toHaveCount(0);
   publish({ type: 'run.status', status: 'completed', connectionId });
-  await expect(card).toBeVisible();
-  await expect(page.getByRole('dialog')).toHaveCount(0);
-  await expect(card.getByRole('radio')).toHaveText(['预览', '保存草稿', '生成报告', '稍后处理']);
-  await card.getByRole('button', { name: '不回答' }).click();
+  await expect(page.getByText(closing, { exact: true })).toBeVisible();
   await expect(card).toHaveCount(0);
-  await page.getByRole('button', { name: '回答 Codex 的提问' }).click();
-  await card.getByRole('radio', { name: '保存草稿' }).click();
-  await card.getByRole('button', { name: '提交回答' }).click();
-  await expect
-    .poll(() => requested.find(({ type }) => type === 'message.send'))
-    .toMatchObject({ text: '我选择：保存草稿' });
-  await expect(card).toHaveCount(0);
+  expect(requested.some(({ type }) => type === 'message.send' || type === 'approval.reply')).toBe(
+    false,
+  );
 });
 
 test('an ordinary Markdown list stays in the conversation', async ({ page }) => {
