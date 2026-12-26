@@ -2,6 +2,7 @@ import { spawn, type ChildProcessByStdio } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { titlePrompt } from './codex-session-info.ts';
 import type { ForkTurn } from './codex-fork.ts';
+import { questionFeature } from './codex-questions.ts';
 import type { Readable, Writable } from 'node:stream';
 import {
   codexModelSchema,
@@ -301,7 +302,11 @@ export class CodexAccount {
   async terminalConfiguration(cwd: string) {
     await this.start();
     const read = await this.rpc<ConfigRead>('config/read', { includeLayers: false, cwd });
-    return { ...this.configValues(read), enableTaskPlanByDefault: needsTaskPlanDefault(read) };
+    return {
+      ...this.configValues(read),
+      enableTaskPlanByDefault: needsTaskPlanDefault(read),
+      enableQuestionByDefault: !Object.hasOwn(read.origins ?? {}, questionFeature),
+    };
   }
   private configValues(read: ConfigRead): CodexConfig {
     const config = configuredPermissions(read);

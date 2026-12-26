@@ -354,15 +354,28 @@ export function App({
   // The file panel, beside the conversation on the desktop, or as a page in its place.
   const filesAvailable = !browser && !!window.desktop?.files && place.page === 'chat';
   const filesOpen = filesAvailable && prefs.filePanel.open;
-  const runningBgCount = useMemo(
-    () =>
-      state.devices.reduce(
-        (count, device) =>
-          count + (device.bg?.filter((service) => service.state === 'running').length ?? 0),
-        0,
-      ),
-    [state.devices],
-  );
+  const runningBgCount = useMemo(() => {
+    if (!connected) return 0;
+    const services = state.devices.reduce(
+      (count, device) =>
+        count + (device.bg?.filter((service) => service.state === 'running').length ?? 0),
+      0,
+    );
+    const tasks = codexMode
+      ? state.sessions.reduce((count, session) => {
+          const run = session.activeRun;
+          if (!run) return count;
+          const event = state.events[session.id]?.findLast(
+            ({ runId, payload }) => runId === run.id && payload.type === 'codex.activity',
+          )?.payload;
+          const activity =
+            run.codexActivity ?? (event?.type === 'codex.activity' ? event : undefined);
+          const total = (activity?.shells ?? 0) + (activity?.agents ?? 0);
+          return count + Math.max(total, run.waiting === 'background' && !activity ? 1 : 0);
+        }, 0)
+      : 0;
+    return services + tasks;
+  }, [codexMode, connected, state.devices, state.events, state.sessions]);
   const [filesPage, setFilesPage] = useState(false);
   const [filesWidth, setFilesWidth] = useState<number | null>(null);
   const [windowWidth, setWindowWidth] = useState(() => innerWidth);

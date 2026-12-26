@@ -877,7 +877,12 @@ export class SessionStore {
             ...(payload.waiting ? { waiting: payload.waiting } : {}),
             ...(payload.activity ? { activity: payload.activity } : {}),
             ...(payload.codexCommand ? { codexCommand: payload.codexCommand } : {}),
+            ...(session.activeRun?.id === runId && session.activeRun.codexActivity
+              ? { codexActivity: session.activeRun.codexActivity }
+              : {}),
           };
+    if (payload.type === 'codex.activity' && session.activeRun?.id === runId)
+      session.activeRun.codexActivity = { shells: payload.shells, agents: payload.agents };
     this.database.exec('BEGIN');
     try {
       this.database

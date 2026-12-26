@@ -386,14 +386,19 @@ test(
       assert.equal(await goal('/goal'), null);
       const delivered = Promise.withResolvers();
       const finished = Promise.withResolvers();
+      const answeredInDesktop = Promise.withResolvers();
       const remoteInput = randomUUID();
       const bridge = await codexTerminalBridge({ cwd, env, file: cli, args }, (line, fromCli) => {
         if (fromCli) return;
-        const { method, params } = JSON.parse(line);
+        const { id, method, params } = JSON.parse(line);
         if (method === 'item/started' && params.item?.clientId === remoteInput)
           delivered.resolve(params.item);
         if (method === 'turn/completed' && params.threadId === thread)
           finished.resolve(params.turn.status);
+        if (method === 'item/tool/requestUserInput' && params.threadId === thread)
+          bridge.answerQuestion(id, { answers: { route: { answers: ['Draft, then review'] } } });
+        if (method === 'serverRequest/resolved' && params.threadId === thread)
+          answeredInDesktop.resolve(params.requestId);
       });
       const socket = new WebSocket(bridge.args[1], {
         headers: { Authorization: 'Bearer ' + bridge.env.CXDT_TUI_TOKEN },
@@ -419,7 +424,27 @@ test(
           capabilities: { experimentalApi: true },
         });
         socket.send(JSON.stringify({ method: 'initialized' }));
-        await rpc(2, 'thread/resume', { threadId: thread, excludeTurns: true });
+        await rpc(2, 'thread/resume', {
+          threadId: thread,
+          excludeTurns: true,
+          config: { 'features.default_mode_request_user_input': true },
+        });
+        nextTool = {
+          name: 'request_user_input',
+          arguments: JSON.stringify({
+            questions: [
+              {
+                id: 'route',
+                header: 'Route',
+                question: 'Which route?',
+                options: [
+                  { label: 'Draft, then review', description: 'Review first' },
+                  { label: 'Archive', description: 'Keep it for later' },
+                ],
+              },
+            ],
+          }),
+        };
         const text = '! literal input from another client';
         await bridge.request('thread/queue/add', {
           threadId: thread,
@@ -429,6 +454,11 @@ test(
         const item = await delivered.promise;
         assert.ok(item.content.some((part) => part.text === text));
         assert.equal(await finished.promise, 'completed');
+        assert.notEqual(await answeredInDesktop.promise, undefined);
+        assert.match(
+          JSON.stringify(inputs.at(-1).findLast(({ type }) => type === 'function_call_output')),
+          /Draft, then review/,
+        );
       } finally {
         socket.terminate();
         bridge.close();

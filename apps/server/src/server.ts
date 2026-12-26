@@ -1,6 +1,11 @@
 import { CodexCommandView } from './codex-command-view.ts';
 import { codexTerminalBridge } from './codex-terminal-bridge.ts';
 import { codexTerminalEvents } from './codex-terminal-events.ts';
+import {
+  nativeQuestionResponse,
+  requestCodexAnswers,
+  type PendingCodexQuestions,
+} from './codex-questions.ts';
 import { randomUUID, createHash, timingSafeEqual } from 'node:crypto';
 import { CodexAccount } from './codex-account.ts';
 import { codexForkPoint } from './codex-fork.ts';
@@ -202,13 +207,7 @@ export type Run = {
   >;
   // The approvals that are Claude's questions, answered or left unanswered rather than allowed or denied.
   questions: Set<string>;
-  codexQuestions?: Map<
-    string,
-    {
-      blocking: boolean;
-      reply: (allowed: boolean, answers?: Record<string, string>) => void;
-    }
-  >;
+  codexQuestions?: PendingCodexQuestions;
   // The approvals that are Claude's plans, which alone may be answered with a mode to carry them out in.
   plans: Set<string>;
   // Approvals and questions answered already: a second answer, from another window or computer, came late.
@@ -235,6 +234,7 @@ type Terminal = {
   runtime?: 'codex';
   codexBridge?: Awaited<ReturnType<typeof codexTerminalBridge>>;
   codexInput?: { threadId: string; pending: Set<string> };
+  codexQuestions?: PendingCodexQuestions;
   id: string;
   sessionId: string;
   // The connection showing it. The terminal outlives a lost connection by `graceMs`.
@@ -816,6 +816,7 @@ export function createProxyServer(options: ServerOptions) {
     }
     const event = store.append(sessionId, runId, payload, createdAt);
     broadcast({ type: 'session.event', event }, sessionId);
+    if (payload.type === 'codex.activity') updated(sessionId);
     if (payload.type === 'native.metrics' && payload.cacheTtl)
       compactions.arm(sessionId, Date.parse(event.createdAt), payload);
     else if (payload.type === 'message.user' || payload.type === 'native.compact')
@@ -1091,58 +1092,16 @@ export function createProxyServer(options: ServerOptions) {
             codexWaiting(run);
           }),
         ask: (toolId, questions, blocking, lifetime) =>
-          new Promise((resolve) => {
-            if (lifetime.aborted || run.controller.signal.aborted) return resolve(undefined);
-            const approvalId = randomUUID();
-            run.codexQuestions ??= new Map();
-            const pending = run.codexQuestions;
-            const finish = (
-              allowed: boolean,
-              answers: Record<string, string> | undefined,
-              expired = false,
-            ) => {
-              if (!pending.delete(approvalId)) return;
-              lifetime.removeEventListener('abort', expire);
-              run.answered.add(approvalId);
-              emit(run, { type: 'approval.resolved', approvalId, allowed });
-              emit(run, {
-                type: 'tool.result',
-                toolId,
-                status: expired ? 'cancelled' : 'completed',
-                output: '',
-                exitCode: null,
-              });
-              codexWaiting(run);
-              resolve(answers);
-            };
-            const expire = () => finish(false, undefined, true);
-            pending.set(approvalId, {
-              blocking,
-              reply: (allowed, answers) => {
-                if (!allowed) return finish(false, undefined);
-                const result = Object.fromEntries(
-                  questions.map(({ id, question, options, isOther }) => {
-                    const picked =
-                      answers && Object.hasOwn(answers, id)
-                        ? answers[id]
-                        : answers &&
-                            questions.filter((entry) => entry.question === question).length === 1 &&
-                            Object.hasOwn(answers, question)
-                          ? answers[question]
-                          : undefined;
-                    const choice = options?.some(({ label }) => label === picked);
-                    if (!picked?.trim() || (!choice && options?.length && !isOther))
-                      throw new DomainError('question_invalid', '请为每道题提交一个可用的回答。');
-                    return [id, choice ? picked : picked.trim()];
-                  }),
-                );
-                finish(true, result);
-              },
-            });
-            lifetime.addEventListener('abort', expire, { once: true });
-            emit(run, { type: 'approval.requested', approvalId, toolId });
-            codexWaiting(run);
-          }),
+          requestCodexAnswers(
+            (run.codexQuestions ??= new Map()),
+            toolId,
+            questions,
+            blocking,
+            lifetime,
+            (event) => emit(run, event),
+            () => codexWaiting(run),
+            run.answered,
+          ),
       });
       if (!received && status === 'cancelled')
         emit(run, {
@@ -1579,6 +1538,7 @@ export function createProxyServer(options: ServerOptions) {
     const commandLabel = slash ? { codexCommand: slash.split(' ', 1)[0] } : {};
     terminals.set(current.sessionId, current);
     let bridge: Awaited<ReturnType<typeof codexTerminalBridge>> | undefined;
+    const terminalQuestions = new Map<string | number, AbortController>();
     try {
       const { NativeTerminal, terminalArguments, terminalEnvironment } =
         await import('./native-terminal.ts');
@@ -1679,6 +1639,27 @@ export function createProxyServer(options: ServerOptions) {
             emit(current, { type: 'message.delivery', messageId, status: 'received' });
             return true;
           },
+          {
+            open: (requestId, toolId, questions, blocking) => {
+              const lifetime = new AbortController();
+              terminalQuestions.set(requestId, lifetime);
+              void requestCodexAnswers(
+                (current.codexQuestions ??= new Map()),
+                toolId,
+                questions,
+                blocking,
+                lifetime.signal,
+                (event) => emit(current, event),
+              ).then((reply) => {
+                if (!lifetime.signal.aborted)
+                  bridge?.answerQuestion(requestId, nativeQuestionResponse(questions, reply));
+              });
+            },
+            close: (requestId) => {
+              terminalQuestions.get(requestId)?.abort();
+              terminalQuestions.delete(requestId);
+            },
+          },
         );
         bridge = await codexTerminalBridge(
           codex,
@@ -1743,6 +1724,7 @@ export function createProxyServer(options: ServerOptions) {
         },
         async (exitCode) => {
           if (terminals.get(current.sessionId) !== current) return;
+          for (const lifetime of terminalQuestions.values()) lifetime.abort();
           for (const messageId of current.codexInput?.pending ?? [])
             emit(current, { type: 'message.delivery', messageId, status: 'unconfirmed' });
           current.codexInput?.pending.clear();
@@ -2349,6 +2331,12 @@ export function createProxyServer(options: ServerOptions) {
     const run = runs.get(command.sessionId);
     if (!run || run.id !== command.runId) {
       if (command.type !== 'approval.reply') return;
+      const terminal = terminals.get(command.sessionId);
+      if (terminal?.id === command.runId) {
+        const question = terminal.codexQuestions?.get(command.approvalId);
+        if (question && !command.plan) return question.reply(command.allowed, command.answers);
+        throw new DomainError('approval_inactive', '提问已结束或已回答。');
+      }
       throw new DomainError('run_inactive', '运行已结束，操作未生效。');
     }
     if (command.type === 'approval.reply' && run.answered.has(command.approvalId))

@@ -51,8 +51,20 @@ async function open(page: Page, terminal = false) {
       const entry = event(payload);
       events.push(entry);
       send({ type: 'session.event', event: entry });
-      if (payload.type === 'run.status' && payload.status === 'completed') {
-        session.activeRun = null;
+      if (payload.type === 'run.status') {
+        session.activeRun =
+          payload.status === 'completed'
+            ? null
+            : {
+                ...session.activeRun,
+                id: runId,
+                status: payload.status,
+                connectionId,
+                waiting: payload.waiting,
+              };
+        send({ type: 'session.updated', session });
+      } else if (payload.type === 'codex.activity' && session.activeRun) {
+        session.activeRun.codexActivity = { shells: payload.shells, agents: payload.agents };
         send({ type: 'session.updated', session });
       }
     };
@@ -129,60 +141,62 @@ async function open(page: Page, terminal = false) {
   return { requested, publish, publishDevices, connectionId };
 }
 
-test('native questions show the exact options in a dialog and reply by question ID', async ({
-  page,
-}) => {
-  const { requested, publish } = await open(page);
-  const approvalId = randomUUID();
-  const labels = ['Preview locally', 'Preview, then publish', 'Publish as a draft', 'Postpone'];
-  const questions = [
-    {
-      id: 'route',
-      header: 'Route',
-      question: 'What now?',
-      options: labels.map((label, index) => ({ label, description: `Route ${index + 1}` })),
-    },
-    { id: 'note', header: 'Note', question: 'What now?', options: null, isSecret: true },
-  ];
-  publish({
-    type: 'tool.requested',
-    toolId: 'question-tool',
-    name: 'AskUserQuestion',
-    input: JSON.stringify({ provider: 'codex', questions }),
-    target: 'Linux',
-  });
-  publish({ type: 'approval.requested', toolId: 'question-tool', approvalId });
-  const dialog = page.getByRole('dialog', { name: 'Codex 的提问' });
-  await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole('radio')).toHaveCount(4);
-  for (const [index, label] of labels.entries()) {
-    await expect(dialog.getByRole('radio').nth(index)).toHaveAccessibleName(label);
-    await expect(dialog.getByRole('radio').nth(index)).toContainText(`Route ${index + 1}`);
-  }
-  await page.keyboard.press('Escape');
-  await expect(dialog).toHaveCount(0);
-  await page.getByRole('button', { name: '回答 Codex 的提问' }).click();
-  const submit = dialog.getByRole('button', { name: '提交回答' });
-  await expect(submit).toBeDisabled();
-  await dialog.getByRole('radio', { name: labels[1], exact: true }).click();
-  const note = dialog.getByLabel('其他回答：What now?');
-  await expect(note).toHaveAttribute('type', 'password');
-  await note.fill('Use staging');
-  await submit.click();
-  await expect
-    .poll(() => requested.find(({ type }) => type === 'approval.reply'))
-    .toMatchObject({
-      allowed: true,
-      answers: { route: labels[1], note: 'Use staging' },
+for (const terminal of [false, true]) {
+  test(`native questions display and submit exact options in ${terminal ? 'terminal' : 'chat'} sessions`, async ({
+    page,
+  }) => {
+    const { requested, publish } = await open(page, terminal);
+    const approvalId = randomUUID();
+    const labels = ['Preview locally', 'Preview, then publish', 'Publish as a draft', 'Postpone'];
+    const questions = [
+      {
+        id: 'route',
+        header: 'Route',
+        question: 'What now?',
+        options: labels.map((label, index) => ({ label, description: `Route ${index + 1}` })),
+      },
+      { id: 'note', header: 'Note', question: 'What now?', options: null, isSecret: true },
+    ];
+    publish({
+      type: 'tool.requested',
+      toolId: 'question-tool',
+      name: 'AskUserQuestion',
+      input: JSON.stringify({ provider: 'codex', questions }),
+      target: 'Linux',
     });
-  publish({ type: 'approval.resolved', approvalId, allowed: true });
-  await expect(dialog).toHaveCount(0);
-});
+    publish({ type: 'approval.requested', toolId: 'question-tool', approvalId });
+    const dialog = page.getByRole('dialog', { name: 'Codex 的提问' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole('radio')).toHaveCount(4);
+    for (const [index, label] of labels.entries()) {
+      await expect(dialog.getByRole('radio').nth(index)).toHaveAccessibleName(label);
+      await expect(dialog.getByRole('radio').nth(index)).toContainText(`Route ${index + 1}`);
+    }
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await page.getByRole('button', { name: '回答 Codex 的提问' }).click();
+    const submit = dialog.getByRole('button', { name: '提交回答' });
+    await expect(submit).toBeDisabled();
+    await dialog.getByRole('radio', { name: labels[1], exact: true }).click();
+    const note = dialog.getByLabel('其他回答：What now?');
+    await expect(note).toHaveAttribute('type', 'password');
+    await note.fill('Use staging');
+    await submit.click();
+    await expect
+      .poll(() => requested.find(({ type }) => type === 'approval.reply'))
+      .toMatchObject({
+        allowed: true,
+        answers: { route: labels[1], note: 'Use staging' },
+      });
+    publish({ type: 'approval.resolved', approvalId, allowed: true });
+    await expect(dialog).toHaveCount(0);
+  });
+}
 
-test('the file button badge follows running services across connected devices', async ({
+test('the file button badge follows native shells, agents and managed services', async ({
   page,
 }) => {
-  const { publishDevices } = await open(page);
+  const { publishDevices, publish, connectionId } = await open(page);
   await page.evaluate(() => {
     // Vite's browser sign-in uses the same App. Expose the desktop file capability once connected.
     Object.defineProperty(window, 'desktop', {
@@ -215,17 +229,24 @@ test('the file button badge follows running services across connected devices', 
   const button = page.getByRole('button', { name: /打开文件面板/ });
   const badge = button.locator('.panel-count-badge');
   publishDevices([device, peer]);
-  await expect(badge).toHaveText('2');
-  await expect(button).toHaveAccessibleDescription('2 个后台进程');
+  await expect(badge).toHaveText('5');
+  await expect(button).toHaveAccessibleDescription('5 个后台进程');
   publishDevices([
     device,
     { ...peer, bg: [{ ...service, state: 'exited', pid: null, endedAt: now, exitCode: 0 }] },
   ]);
-  await expect(badge).toHaveText('1');
+  await expect(badge).toHaveText('4');
   publishDevices([
     { ...device, bg: [] },
     { ...peer, bg: [] },
   ]);
+  publish({ type: 'run.status', connectionId, status: 'running', waiting: 'background' });
+  await expect(badge).toHaveText('3');
+  await expect(page.getByText('Codex 已答完，继续接收后台任务状态')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '结束后台任务' })).toBeVisible();
+  publish({ type: 'codex.activity', shells: 1, agents: 0 });
+  await expect(badge).toHaveText('1');
+  publish({ type: 'codex.activity', shells: 0, agents: 0 });
   await expect(badge).toHaveCount(0);
 });
 

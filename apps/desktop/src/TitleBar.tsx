@@ -69,13 +69,11 @@ export default function TitleBar({
           className={`files-toggle ${files.open ? 'active' : ''}`}
           title={`${files.open ? '关闭' : '打开'}文件面板${files.hint ? `（${files.hint}）` : ''}`}
           aria-pressed={files.open}
-          aria-description={
-            !files.open && files.runningCount > 0 ? `${files.runningCount} 个后台进程` : undefined
-          }
+          aria-description={files.runningCount > 0 ? `${files.runningCount} 个后台进程` : undefined}
           onClick={files.toggle}
         >
           <PanelRight />
-          {!files.open && files.runningCount > 0 && (
+          {files.runningCount > 0 && (
             <span className="panel-count-badge" aria-hidden="true">
               {files.runningCount > 9 ? '9+' : files.runningCount}
             </span>

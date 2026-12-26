@@ -527,12 +527,15 @@ export const codexQuestionsSchema = z
   .refine((questions) => new Set(questions.map(({ id }) => id)).size === questions.length);
 export type CodexQuestions = z.infer<typeof codexQuestionsSchema>;
 
+const codexActivitySchema = z.object({
+  shells: z.number().int().nonnegative(),
+  agents: z.number().int().nonnegative(),
+});
 export const eventPayloadSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('codex.plan'), steps: codexPlanStepsSchema }),
   z.object({
     type: z.literal('codex.activity'),
-    shells: z.number().int().nonnegative(),
-    agents: z.number().int().nonnegative(),
+    ...codexActivitySchema.shape,
   }),
   z.object({
     type: z.literal('message.user'),
@@ -819,6 +822,7 @@ export const sessionSchema = z.object({
       waiting: waitingSchema.optional(),
       activity: terminalActivitySchema.optional(),
       codexCommand: z.string().optional(),
+      codexActivity: codexActivitySchema.optional(),
     })
     .nullable(),
 });

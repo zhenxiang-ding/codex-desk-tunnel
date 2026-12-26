@@ -854,10 +854,10 @@ export default function Composer({
             />
           )}
           {session.activeRun &&
-            session.activeRun.waiting !== 'background' &&
+            (codex || session.activeRun.waiting !== 'background') &&
             session.activeRun.surface !== 'terminal' && (
               <IconButton
-                title="停止运行"
+                title={session.activeRun.waiting === 'background' ? '结束后台任务' : '停止运行'}
                 className="stop-button"
                 disabled={!connected || !ownsRun || busy}
                 onClick={stop}

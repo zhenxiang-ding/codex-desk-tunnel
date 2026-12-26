@@ -31,6 +31,8 @@ export async function codexTerminalBridge(
   let closed = false;
   const localPrefix = `desk-${randomUUID()}-`;
   let sequence = 0;
+  const questions = new Set<string | number>();
+  const answeredQuestions = new Set<string | number>();
   const pending = new Map<
     string,
     {
@@ -45,6 +47,8 @@ export async function codexTerminalBridge(
       reject(Error('Codex 终端连接已结束。'));
     }
     pending.clear();
+    questions.clear();
+    answeredQuestions.clear();
   };
   server.on('connection', (socket) => {
     if (closed || child) {
@@ -77,6 +81,11 @@ export async function codexTerminalBridge(
           }
           return;
         }
+        if (frame.method === 'item/tool/requestUserInput' && frame.id != null) {
+          answeredQuestions.delete(frame.id);
+          questions.add(frame.id);
+        } else if (frame.method === 'serverRequest/resolved')
+          questions.delete(frame.params?.requestId);
         observe(line, false);
         if (socket.readyState === WebSocket.OPEN) socket.send(line);
       } catch {
@@ -88,6 +97,11 @@ export async function codexTerminalBridge(
     socket.on('message', (raw) => {
       const line = raw.toString();
       try {
+        const frame = JSON.parse(line);
+        if (!frame.method && frame.id != null) {
+          if (answeredQuestions.delete(frame.id)) return;
+          questions.delete(frame.id);
+        }
         observe(line, true);
         proc.stdin.write(line + '\n');
       } catch {
@@ -108,6 +122,11 @@ export async function codexTerminalBridge(
       ...runtime.args.filter((arg) => arg !== '--no-daemon'),
     ],
     env: { ...runtime.env, CXDT_TUI_TOKEN: token },
+    answerQuestion(id: string | number, result: unknown) {
+      if (!child?.stdin.writable || !questions.delete(id)) return;
+      answeredQuestions.add(id);
+      child.stdin.write(JSON.stringify({ id, result }) + '\n');
+    },
     request<T>(method: string, params: unknown): Promise<T> {
       if (closed || !child?.stdin.writable)
         return Promise.reject(new DomainError('terminal_inactive', 'Codex 终端连接尚未就绪。'));

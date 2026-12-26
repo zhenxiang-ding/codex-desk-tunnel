@@ -3,8 +3,68 @@ import { test } from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { eventPayloadSchema, type EventPayload } from '@cc-desk-tunnel/protocol';
 import { codexTerminalEvents } from '../src/codex-terminal-events.ts';
+import {
+  nativeQuestionResponse,
+  requestCodexAnswers,
+  type PendingCodexQuestions,
+} from '../src/codex-questions.ts';
 import { transcript } from '../../desktop/src/transcript.ts';
 import { describe } from '../../desktop/src/activity.ts';
+
+test('a native terminal question opens and resolves through the desktop approval events', async () => {
+  const threadId = randomUUID();
+  const events: EventPayload[] = [];
+  const pending: PendingCodexQuestions = new Map();
+  const lifetime = new AbortController();
+  let resolveResponse!: (value: ReturnType<typeof nativeQuestionResponse>) => void;
+  const response = new Promise<ReturnType<typeof nativeQuestionResponse>>((resolve) => {
+    resolveResponse = resolve;
+  });
+  const emit = (event: EventPayload) => events.push(event);
+  const accept = codexTerminalEvents(
+    '/work',
+    threadId,
+    () => {},
+    emit,
+    () => {},
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    {
+      open: (_, toolId, questions, blocking) => {
+        void requestCodexAnswers(pending, toolId, questions, blocking, lifetime.signal, emit).then(
+          (reply) => resolveResponse(nativeQuestionResponse(questions, reply)),
+        );
+      },
+      close: () => lifetime.abort(),
+    },
+  );
+  const options = [{ label: '草稿，稍后发布', description: '先预览' }];
+  const payload = {
+    threadId,
+    itemId: 'question',
+    questions: [{ id: 'route', question: '如何处理？', options }],
+  };
+  accept(JSON.stringify({ id: 42, method: 'item/tool/requestUserInput', params: payload }), false);
+  assert.deepEqual(
+    events.map((event) => event.type),
+    ['tool.requested', 'approval.requested'],
+  );
+  const approval = events.find((event) => event.type === 'approval.requested')!;
+  pending.get(approval.approvalId)?.reply(true, { route: options[0].label });
+  assert.deepEqual(await response, { answers: { route: { answers: ['草稿，稍后发布'] } } });
+  accept(
+    JSON.stringify({ method: 'serverRequest/resolved', params: { threadId, requestId: 42 } }),
+    false,
+  );
+  assert.deepEqual(
+    events.map((event) => event.type),
+    ['tool.requested', 'approval.requested', 'approval.resolved', 'tool.result'],
+  );
+  assert.equal(pending.size, 0);
+});
 
 test('terminal compaction reports the accepted command against its own completed turn', () => {
   const threadId = randomUUID();

@@ -3,9 +3,11 @@ import {
   codexTokensSchema,
   codexGoalSchema,
   codexPlanStepsSchema,
+  codexQuestionsSchema,
   describeCodexGoal,
   type EventPayload,
   type TerminalActivity,
+  type CodexQuestions,
 } from '@cc-desk-tunnel/protocol';
 import { CodexItems } from './codex-items.ts';
 import type { CodexRequestTimings } from './codex-request-timing.ts';
@@ -23,6 +25,15 @@ export function codexTerminalEvents(
   previousReading?: EventPayload,
   threadReady?: (id: string | undefined) => void,
   received?: (clientMessageId: string) => boolean,
+  questions?: {
+    open: (
+      requestId: string | number,
+      toolId: string,
+      questions: CodexQuestions,
+      blocking: boolean,
+    ) => void;
+    close: (requestId: string | number) => void;
+  },
 ) {
   let thread = initial,
     model: string | undefined,
@@ -45,6 +56,7 @@ export function codexTerminalEvents(
   return (line: string, fromCli: boolean) => {
     const frame = JSON.parse(line);
     const p = frame.params;
+    if (!fromCli && frame.method === 'serverRequest/resolved') questions?.close(p?.requestId);
     if (fromCli) {
       if (['thread/start', 'thread/resume', 'thread/fork'].includes(frame.method) && !p?.ephemeral)
         opening.add(frame.id);
@@ -99,6 +111,19 @@ export function codexTerminalEvents(
       model = frame.result.model;
       return;
     }
+    if (
+      frame.method === 'item/tool/requestUserInput' &&
+      thread &&
+      (p?.threadId === thread || items.activity.agents.has(p?.threadId))
+    ) {
+      if (p.isBlocking !== false) activity('waiting');
+      const parsed = codexQuestionsSchema.safeParse(p.questions);
+      if (questions && parsed.success && frame.id != null && typeof p.itemId === 'string') {
+        items.tool(p.itemId, 'AskUserQuestion', { provider: 'codex', questions: parsed.data });
+        questions.open(frame.id, p.itemId, parsed.data, p.isBlocking !== false);
+      }
+      return;
+    }
     if (!thread || p?.threadId !== thread) {
       if (p?.threadId && (frame.method === 'turn/completed' || frame.method === 'thread/closed'))
         items.endAgent(p.threadId);
@@ -148,7 +173,6 @@ export function codexTerminalEvents(
       case 'item/commandExecution/requestApproval':
       case 'item/fileChange/requestApproval':
       case 'item/permissions/requestApproval':
-      case 'item/tool/requestUserInput':
         activity('waiting');
         break;
       case 'item/started':

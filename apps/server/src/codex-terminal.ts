@@ -8,6 +8,7 @@ import { delimiter, join } from 'node:path';
 import { deviceTerms } from './device-terms.ts';
 import type { Execution } from './device-terms.ts';
 import { taskPlanSetting } from './codex-account.ts';
+import { questionFeature, questionInstructions } from './codex-questions.ts';
 
 export function codexWorkingDirectory(directory: string, sessionId: string) {
   const cwd = join(directory, 'codex', sessionId);
@@ -22,7 +23,10 @@ export function codexTerminal(
   execution: Execution,
   sshBin: string,
   inherited: NodeJS.ProcessEnv = process.env,
-  terminalDefaults?: Partial<CodexConfig> & { enableTaskPlanByDefault?: boolean },
+  terminalDefaults?: Partial<CodexConfig> & {
+    enableTaskPlanByDefault?: boolean;
+    enableQuestionByDefault?: boolean;
+  },
 ) {
   const cwd = codexWorkingDirectory(directory, session.id);
   const terms = deviceTerms(execution, session.projectPath);
@@ -32,6 +36,7 @@ export function codexTerminal(
     terms.script,
     terms.command,
     'If the device disconnects, report the interruption. Confirm the outcome before retrying changes.',
+    questionInstructions,
   ].join('\n');
   const path = [sshBin, inherited.PATH].filter(Boolean).join(delimiter);
   const permissions = resolveCodexPermissions(terminalDefaults ?? {}, session.codex?.approval);
@@ -50,6 +55,7 @@ export function codexTerminal(
             '-c',
             'approvals_reviewer=' + JSON.stringify(permissions.approvals_reviewer),
             ...(terminalDefaults.enableTaskPlanByDefault ? ['-c', `${taskPlanSetting}=true`] : []),
+            ...(terminalDefaults.enableQuestionByDefault ? ['-c', `${questionFeature}=true`] : []),
             ...(session.codex?.model ? ['--model', session.codex.model] : []),
             ...(session.codex?.effort
               ? ['-c', 'model_reasoning_effort=' + JSON.stringify(session.codex.effort)]

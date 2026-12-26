@@ -27,6 +27,7 @@ import {
   type CodexQuestions,
 } from '@cc-desk-tunnel/protocol';
 import type { codexTerminal } from './codex-terminal.ts';
+import { nativeQuestionResponse, questionFeature } from './codex-questions.ts';
 
 type Runtime = Pick<ReturnType<typeof codexTerminal>, 'args' | 'file' | 'cwd' | 'env'> & {
   instructions?: string;
@@ -93,7 +94,6 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
   let model: string | undefined;
   let memoryDefault = false;
   let taskPlanDefault = false;
-  const questionFeature = 'features.default_mode_request_user_input';
   let questionDefault = false;
   // Time observed on the VPS between usage events, excluding tool execution and approval waits.
   let startedAt: number | null = null,
@@ -353,7 +353,7 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
         const p = frame.params ?? {};
         const here = !!thread && p.threadId === thread && (!turn || !p.turnId || p.turnId === turn);
         if (
-          here &&
+          (p.threadId === thread || items.activity.agents.has(p.threadId)) &&
           frame.method === 'item/tool/requestUserInput' &&
           chat.ask &&
           typeof p.itemId === 'string'
@@ -371,15 +371,7 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
             .catch(() => undefined)
             .then((reply) => {
               if (signal.aborted || lifetime.signal.aborted) return;
-              const answers = Object.fromEntries(
-                questions.data.flatMap(({ id, options }) => {
-                  const answer = reply?.[id];
-                  if (!answer) return [];
-                  const choice = options?.some(({ label }) => label === answer);
-                  return [[id, { answers: [choice ? answer : `user_note: ${answer}`] }]];
-                }),
-              );
-              write({ id: frame.id, result: { answers } });
+              write({ id: frame.id, result: nativeQuestionResponse(questions.data, reply) });
             });
         } else if (
           here &&
@@ -607,7 +599,7 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
       }
       const p = frame.params;
       if (!p || !thread) continue;
-      if (frame.method === 'serverRequest/resolved' && p.threadId === thread) {
+      if (frame.method === 'serverRequest/resolved' && nativeQuestions.has(p.requestId)) {
         nativeQuestions.get(p.requestId)?.abort();
         nativeQuestions.delete(p.requestId);
         if (settleIdle()) return 'completed';
