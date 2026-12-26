@@ -92,6 +92,10 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
           emit,
         )
       : undefined;
+  if (signal.aborted) {
+    tool?.close();
+    return 'cancelled';
+  }
   let child: ReturnType<typeof spawnTimedCodex>;
   try {
     child = spawnTimedCodex(
