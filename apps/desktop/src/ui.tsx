@@ -102,12 +102,16 @@ export function IconButton({
   children,
   disabled = false,
   className = '',
+  'aria-description': description,
+  'aria-pressed': pressed,
 }: {
   title: string;
   onClick?: (event: MouseEvent<HTMLButtonElement>) => void;
   children: ReactNode;
   disabled?: boolean;
   className?: string;
+  'aria-description'?: string;
+  'aria-pressed'?: boolean;
 }) {
   return (
     <button
@@ -115,6 +119,8 @@ export function IconButton({
       type="button"
       title={title}
       aria-label={title}
+      aria-description={description}
+      aria-pressed={pressed}
       onClick={onClick}
       disabled={disabled}
     >

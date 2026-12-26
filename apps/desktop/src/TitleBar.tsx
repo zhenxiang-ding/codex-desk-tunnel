@@ -30,7 +30,7 @@ export default function TitleBar({
   connected: boolean;
   adapterName: string;
   // The file panel's switch, where the window has one.
-  files?: { open: boolean; toggle: () => void; hint?: string };
+  files?: { open: boolean; toggle: () => void; hint?: string; runningCount: number };
 }) {
   const connectionName = useConnectionName();
   return (
@@ -69,9 +69,17 @@ export default function TitleBar({
           className={`files-toggle ${files.open ? 'active' : ''}`}
           title={`${files.open ? '关闭' : '打开'}文件面板${files.hint ? `（${files.hint}）` : ''}`}
           aria-pressed={files.open}
+          aria-description={
+            !files.open && files.runningCount > 0 ? `${files.runningCount} 个后台进程` : undefined
+          }
           onClick={files.toggle}
         >
           <PanelRight />
+          {!files.open && files.runningCount > 0 && (
+            <span className="panel-count-badge" aria-hidden="true">
+              {files.runningCount > 9 ? '9+' : files.runningCount}
+            </span>
+          )}
         </IconButton>
       )}
       <span

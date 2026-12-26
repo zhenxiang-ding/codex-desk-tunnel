@@ -354,6 +354,15 @@ export function App({
   // The file panel, beside the conversation on the desktop, or as a page in its place.
   const filesAvailable = !browser && !!window.desktop?.files && place.page === 'chat';
   const filesOpen = filesAvailable && prefs.filePanel.open;
+  const runningBgCount = useMemo(
+    () =>
+      state.devices.reduce(
+        (count, device) =>
+          count + (device.bg?.filter((service) => service.state === 'running').length ?? 0),
+        0,
+      ),
+    [state.devices],
+  );
   const [filesPage, setFilesPage] = useState(false);
   const [filesWidth, setFilesWidth] = useState<number | null>(null);
   const [windowWidth, setWindowWidth] = useState(() => innerWidth);
@@ -1952,7 +1961,12 @@ export function App({
         adapterName={adapterName}
         files={
           filesAvailable
-            ? { open: filesOpen, toggle: toggleFiles, hint: hint('toggleFiles') }
+            ? {
+                open: filesOpen,
+                toggle: toggleFiles,
+                hint: hint('toggleFiles'),
+                runningCount: runningBgCount,
+              }
             : undefined
         }
       />

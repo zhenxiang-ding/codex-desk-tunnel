@@ -41,7 +41,7 @@ import type { Category } from './activity.ts';
 import type { HistoryState, TaskProgress } from './client.ts';
 import { RunStatus, TaskLine, terminalState } from './RunStatus.tsx';
 import type { Clock } from './RunStatus.tsx';
-import QuestionCard, { questionsOf } from './QuestionCard.tsx';
+import QuestionCard, { codexQuestionsOf, questionsOf } from './QuestionCard.tsx';
 import PlanCard, { feedbackOf } from './PlanCard.tsx';
 import type { PlanOutcome } from './PlanCard.tsx';
 import { conversation, isPlan, planOf } from './transcript.ts';
@@ -81,6 +81,7 @@ type Live = {
   // a second answer.
   answered: (tool: Tool) => boolean;
   reply: (tool: Tool, allowed: boolean, answers?: Record<string, string>, plan?: PlanReply) => void;
+  reopenQuestion: (approvalId: string) => void;
   // The call belongs to the run going on now.
   current: (tool: Tool) => boolean;
   // The mode a plan approved is carried out in unless the user picks another.
@@ -255,6 +256,16 @@ function ToolRow({ tool, active, live }: { tool: Tool; active: boolean; live: Li
   const control = live.taskControl(tool);
   // A question Claude asks is answered, not allowed or denied.
   const questions = tool.name === 'AskUserQuestion' ? questionsOf(tool.input) : null;
+  if (approval && questions && codexQuestionsOf(tool.input))
+    return (
+      <button
+        type="button"
+        className="button"
+        onClick={() => live.reopenQuestion(tool.approvalId!)}
+      >
+        回答 Codex 的提问
+      </button>
+    );
   if (approval && questions)
     return (
       <QuestionCard
@@ -1002,6 +1013,7 @@ export default function Conversation({
   // ref stops a second press before the page has drawn the first; the state greys the buttons out.
   const answering = useRef(new Set<string>());
   const [answered, setAnswered] = useState<ReadonlySet<string>>(new Set());
+  const [dismissedQuestions, setDismissedQuestions] = useState<ReadonlySet<string>>(new Set());
   // A press on a task's buttons holds them until the call returns; should nothing come of it, they are offered again.
   const [taskSent, setTaskSent] = useState<ReadonlySet<string>>(new Set());
   const sendTask = (toolId: string) => {
@@ -1020,6 +1032,12 @@ export default function Conversation({
     now,
     busy,
     answered: (tool) => !!tool.approvalId && answered.has(tool.approvalId),
+    reopenQuestion: (approvalId) =>
+      setDismissedQuestions((current) => {
+        const remaining = new Set(current);
+        remaining.delete(approvalId);
+        return remaining;
+      }),
     canApprove: (tool) =>
       connected &&
       ownsRun &&
@@ -1142,8 +1160,46 @@ export default function Conversation({
     return () => observer.disconnect();
   }, [session?.id, findOpen]);
 
+  const pendingQuestion =
+    codex &&
+    connected &&
+    ownsRun &&
+    session?.activeRun &&
+    turns
+      .flatMap(({ steps }) =>
+        steps.flatMap((step) =>
+          step.kind === 'work' ? step.items : step.kind === 'tool' ? [step] : [],
+        ),
+      )
+      .find(
+        (step): step is Tool =>
+          step.kind === 'tool' &&
+          step.name === 'AskUserQuestion' &&
+          live.canApprove(step) &&
+          !dismissedQuestions.has(step.approvalId!) &&
+          !!codexQuestionsOf(step.input),
+      );
+  const nativeQuestions = pendingQuestion ? codexQuestionsOf(pendingQuestion.input) : null;
+
   return (
     <SearchExpanded.Provider value={searching}>
+      {pendingQuestion && nativeQuestions && (
+        <Modal
+          key={pendingQuestion.approvalId}
+          title="Codex 的提问"
+          onClose={() => {
+            setDismissedQuestions((current) => new Set(current).add(pendingQuestion.approvalId!));
+          }}
+        >
+          <QuestionCard
+            codex
+            questions={nativeQuestions}
+            busy={busy || live.answered(pendingQuestion)}
+            answer={(answers) => live.reply(pendingQuestion, true, answers)}
+            skip={() => live.reply(pendingQuestion, false)}
+          />
+        </Modal>
+      )}
       {session && (
         <div className="conversation-tools">
           <span role="status">{copyStatus}</span>

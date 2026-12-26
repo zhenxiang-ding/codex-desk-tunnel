@@ -59,8 +59,27 @@
   );
 }
 .titlebar .files-toggle {
+  position: relative;
   -webkit-app-region: no-drag;
   margin-right: 8px;
+}
+.titlebar .files-toggle .panel-count-badge {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  min-width: 14px;
+  height: 14px;
+  box-sizing: border-box;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--ok);
+  color: light-dark(#fff, #102b1e);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+  pointer-events: none;
+  box-shadow: 0 0 0 1.5px var(--chrome);
 }
 .titlebar .files-toggle.active {
   background: var(--selected);

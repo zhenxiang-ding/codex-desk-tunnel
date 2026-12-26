@@ -635,6 +635,61 @@ test(
       } finally {
         planAccount.stop();
       }
+      const questionCwd = join(root, 'question');
+      mkdirSync(questionCwd);
+      const choices = [
+        'Preview locally',
+        'Preview, then publish',
+        'Publish as a draft',
+        'Postpone',
+      ];
+      const options = choices.map((label, index) => ({ label, description: `Route ${index + 1}` }));
+      nextTool = {
+        name: 'request_user_input',
+        arguments: JSON.stringify({
+          questions: [
+            { id: 'route', header: 'Route', question: 'Which route?', options },
+            {
+              id: 'note',
+              header: 'Note',
+              question: 'Which route?',
+              options,
+              isOther: true,
+              isSecret: true,
+            },
+          ],
+        }),
+      };
+      let questionRequest;
+      const questionEvents = [];
+      assert.equal(
+        await runCodexChat({
+          runtime: { cwd: questionCwd, env, file: cli, args },
+          message: 'Ask which route to use',
+          messageId: randomUUID(),
+          signal: AbortSignal.timeout(10000),
+          bind: () => {},
+          usage: () => {},
+          approve: async () => false,
+          ask: async (_, questions, blocking) => {
+            questionRequest = { questions, blocking };
+            return { route: choices[1], note: 'Use the test environment' };
+          },
+          emit: (event) => questionEvents.push(event),
+        }),
+        'completed',
+      );
+      assert.ok(questionRequest, JSON.stringify({ advertisedTools, lastInput: inputs.at(-1) }));
+      assert.equal(questionRequest.blocking, false);
+      assert.deepEqual(
+        questionRequest.questions.map(({ id }) => id),
+        ['route', 'note'],
+      );
+      assert.deepEqual(questionRequest.questions[0].options, options);
+      const answer = inputs.at(-1).findLast(({ type }) => type === 'function_call_output');
+      assert.match(JSON.stringify(answer), /Preview, then publish/);
+      assert.match(JSON.stringify(answer), /user_note: Use the test environment/);
+      assert.doesNotMatch(JSON.stringify(questionEvents), /Use the test environment/);
     } finally {
       server.closeAllConnections();
       server.close();

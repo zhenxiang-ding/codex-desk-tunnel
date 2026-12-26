@@ -13,6 +13,7 @@ import {
   codexTokensSchema,
   codexGoalSchema,
   codexPlanStepsSchema,
+  codexQuestionsSchema,
   describeCodexGoal,
   parseGoalAction,
   type GoalAction,
@@ -23,6 +24,7 @@ import {
   type CodexTokens,
   type TurnStats,
   type EventPayload,
+  type CodexQuestions,
 } from '@cc-desk-tunnel/protocol';
 import type { codexTerminal } from './codex-terminal.ts';
 
@@ -50,6 +52,12 @@ interface Chat {
   usage: (tokens: CodexTokens) => void;
   emit: (event: EventPayload) => void;
   approve: (id: string, reason: string) => Promise<boolean>;
+  ask?: (
+    toolId: string,
+    questions: CodexQuestions,
+    blocking: boolean,
+    signal: AbortSignal,
+  ) => Promise<Record<string, string> | undefined>;
   waiting?: (background: boolean) => void;
   goalControls?: {
     goal?: (action: GoalAction, messageId: string) => void;
@@ -85,6 +93,8 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
   let model: string | undefined;
   let memoryDefault = false;
   let taskPlanDefault = false;
+  const questionFeature = 'features.default_mode_request_user_input';
+  let questionDefault = false;
   // Time observed on the VPS between usage events, excluding tool execution and approval waits.
   let startedAt: number | null = null,
     elapsed = 0,
@@ -228,7 +238,9 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
   let stopTimer: ReturnType<typeof setTimeout> | undefined;
   let cleaningBackground = false;
   const items = new CodexItems(emit);
+  const nativeQuestions = new Map<string | number, AbortController>();
   const stop = () => {
+    for (const question of nativeQuestions.values()) question.abort();
     stopTimer ??= setTimeout(() => child.kill(), 2000);
     // Delete our waiting submissions before interrupting. Codex retains them across interrupts.
     if (inbox?.awaiting.size) {
@@ -262,6 +274,7 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
     completed &&
     !turn &&
     !nativeActive &&
+    !nativeQuestions.size &&
     !hasInput() &&
     !sampledTurn &&
     !goalActive &&
@@ -338,9 +351,38 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
       const frame = JSON.parse(line);
       if (frame.method && frame.id != null) {
         const p = frame.params ?? {};
+        const here = !!thread && p.threadId === thread && (!turn || !p.turnId || p.turnId === turn);
         if (
-          p.threadId === thread &&
-          (!turn || !p.turnId || p.turnId === turn) &&
+          here &&
+          frame.method === 'item/tool/requestUserInput' &&
+          chat.ask &&
+          typeof p.itemId === 'string'
+        ) {
+          const questions = codexQuestionsSchema.safeParse(p.questions);
+          if (!questions.success || signal.aborted) {
+            write({ id: frame.id, result: { answers: {} } });
+            continue;
+          }
+          const lifetime = new AbortController();
+          nativeQuestions.set(frame.id, lifetime);
+          items.tool(p.itemId, 'AskUserQuestion', { provider: 'codex', questions: questions.data });
+          void chat
+            .ask(p.itemId, questions.data, p.isBlocking !== false, lifetime.signal)
+            .catch(() => undefined)
+            .then((reply) => {
+              if (signal.aborted || lifetime.signal.aborted) return;
+              const answers = Object.fromEntries(
+                questions.data.flatMap(({ id, options }) => {
+                  const answer = reply?.[id];
+                  if (!answer) return [];
+                  const choice = options?.some(({ label }) => label === answer);
+                  return [[id, { answers: [choice ? answer : `user_note: ${answer}`] }]];
+                }),
+              );
+              write({ id: frame.id, result: { answers } });
+            });
+        } else if (
+          here &&
           ['item/commandExecution/requestApproval', 'item/fileChange/requestApproval'].includes(
             frame.method,
           )
@@ -474,6 +516,7 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
             config: {
               ...(memoryDefault && { 'features.memories': true }),
               ...(taskPlanDefault && { [taskPlanSetting]: true }),
+              ...(questionDefault && { [questionFeature]: true }),
               ...(config.model_auto_compact_token_limit && {
                 model_auto_compact_token_limit: config.model_auto_compact_token_limit,
               }),
@@ -492,6 +535,7 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
             config = configuredPermissions(result);
             memoryDefault = memoryPreference(result) === null;
             taskPlanDefault = needsTaskPlanDefault(result);
+            questionDefault = !!chat.ask && !Object.hasOwn(result.origins ?? {}, questionFeature);
             if (initialGoal && ['get', 'clear', 'pause'].includes(initialGoal.kind))
               goalRequest(initialGoal, chat.messageId);
             else if (thread || initialGoal) open();
@@ -563,6 +607,12 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
       }
       const p = frame.params;
       if (!p || !thread) continue;
+      if (frame.method === 'serverRequest/resolved' && p.threadId === thread) {
+        nativeQuestions.get(p.requestId)?.abort();
+        nativeQuestions.delete(p.requestId);
+        if (settleIdle()) return 'completed';
+        continue;
+      }
       if (p.threadId !== thread) {
         if (
           items.activity.agents.has(p.threadId) &&
@@ -749,9 +799,11 @@ export async function runCodexChat(chat: Chat): Promise<'completed' | 'cancelled
       }
     }
     if (signal.aborted) return 'cancelled';
-    if (completed && !hasInput() && !hasTasks() && !failure) return 'completed';
+    if (completed && !nativeQuestions.size && !hasInput() && !hasTasks() && !failure)
+      return 'completed';
     throw failure ?? new Error('Codex 在本轮完成前断开了连接。');
   } finally {
+    for (const question of nativeQuestions.values()) question.abort();
     if (chat.goalControls) {
       delete chat.goalControls.goal;
       delete chat.goalControls.steer;

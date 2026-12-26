@@ -510,6 +510,23 @@ export const codexPlanStepsSchema = z
   .max(100);
 export type CodexPlanSteps = z.infer<typeof codexPlanStepsSchema>;
 
+export const codexQuestionsSchema = z
+  .array(
+    z.object({
+      id: z.string().min(1).max(2000),
+      question: z.string().min(1).max(2000),
+      header: z.string().optional(),
+      isOther: z.boolean().optional(),
+      isSecret: z.boolean().optional(),
+      options: z
+        .array(z.object({ label: z.string().min(1).max(4000), description: z.string() }))
+        .nullish(),
+    }),
+  )
+  .min(1)
+  .refine((questions) => new Set(questions.map(({ id }) => id)).size === questions.length);
+export type CodexQuestions = z.infer<typeof codexQuestionsSchema>;
+
 export const eventPayloadSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('codex.plan'), steps: codexPlanStepsSchema }),
   z.object({

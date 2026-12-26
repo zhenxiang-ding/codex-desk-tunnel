@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { PROTOCOL_VERSION } from '@cc-desk-tunnel/protocol';
-import type { EventPayload, Session } from '@cc-desk-tunnel/protocol';
+import type { EventPayload, ServerMessage, Session } from '@cc-desk-tunnel/protocol';
 
 async function open(page: Page, terminal = false) {
   const now = new Date().toISOString();
@@ -36,9 +36,17 @@ async function open(page: Page, terminal = false) {
   });
   const events = [event({ type: 'codex.activity', shells: 1, agents: 2 })];
   let publish!: (payload: EventPayload) => void;
-  const requested: { type: string; text?: string; muted?: boolean }[] = [];
+  let publishDevices!: (devices: Extract<ServerMessage, { type: 'devices' }>['devices']) => void;
+  const requested: {
+    type: string;
+    text?: string;
+    muted?: boolean;
+    allowed?: boolean;
+    answers?: Record<string, string>;
+  }[] = [];
   await page.routeWebSocket('ws://127.0.0.1:18895/ws', (route) => {
     const send = (message: object) => route.send(JSON.stringify(message));
+    publishDevices = (devices) => send({ type: 'devices', devices });
     publish = (payload) => {
       const entry = event(payload);
       events.push(entry);
@@ -118,8 +126,108 @@ async function open(page: Page, terminal = false) {
   await page.getByLabel('服务凭据', { exact: true }).fill('fixture-for-migration-tests-only');
   await page.getByRole('button', { name: '连接', exact: true }).click();
   await page.locator('.session-select').filter({ hasText: session.title }).click();
-  return { requested, publish, connectionId };
+  return { requested, publish, publishDevices, connectionId };
 }
+
+test('native questions show the exact options in a dialog and reply by question ID', async ({
+  page,
+}) => {
+  const { requested, publish } = await open(page);
+  const approvalId = randomUUID();
+  const labels = ['Preview locally', 'Preview, then publish', 'Publish as a draft', 'Postpone'];
+  const questions = [
+    {
+      id: 'route',
+      header: 'Route',
+      question: 'What now?',
+      options: labels.map((label, index) => ({ label, description: `Route ${index + 1}` })),
+    },
+    { id: 'note', header: 'Note', question: 'What now?', options: null, isSecret: true },
+  ];
+  publish({
+    type: 'tool.requested',
+    toolId: 'question-tool',
+    name: 'AskUserQuestion',
+    input: JSON.stringify({ provider: 'codex', questions }),
+    target: 'Linux',
+  });
+  publish({ type: 'approval.requested', toolId: 'question-tool', approvalId });
+  const dialog = page.getByRole('dialog', { name: 'Codex 的提问' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('radio')).toHaveCount(4);
+  for (const [index, label] of labels.entries()) {
+    await expect(dialog.getByRole('radio').nth(index)).toHaveAccessibleName(label);
+    await expect(dialog.getByRole('radio').nth(index)).toContainText(`Route ${index + 1}`);
+  }
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await page.getByRole('button', { name: '回答 Codex 的提问' }).click();
+  const submit = dialog.getByRole('button', { name: '提交回答' });
+  await expect(submit).toBeDisabled();
+  await dialog.getByRole('radio', { name: labels[1], exact: true }).click();
+  const note = dialog.getByLabel('其他回答：What now?');
+  await expect(note).toHaveAttribute('type', 'password');
+  await note.fill('Use staging');
+  await submit.click();
+  await expect
+    .poll(() => requested.find(({ type }) => type === 'approval.reply'))
+    .toMatchObject({
+      allowed: true,
+      answers: { route: labels[1], note: 'Use staging' },
+    });
+  publish({ type: 'approval.resolved', approvalId, allowed: true });
+  await expect(dialog).toHaveCount(0);
+});
+
+test('the file button badge follows running services across connected devices', async ({
+  page,
+}) => {
+  const { publishDevices } = await open(page);
+  await page.evaluate(() => {
+    // Vite's browser sign-in uses the same App. Expose the desktop file capability once connected.
+    Object.defineProperty(window, 'desktop', {
+      configurable: true,
+      value: {
+        files: {},
+        boot: {},
+        setBusy: async () => {},
+        gitBranch: async () => null,
+        onNotifyClicked: () => () => {},
+        saveDrafts: async () => {},
+        disconnectProxy: async () => {},
+      },
+    });
+  });
+  const now = new Date().toISOString();
+  const service = {
+    name: 'watch',
+    command: 'npm run dev',
+    shell: 'pwsh' as const,
+    cwd: 'D:\\fixture',
+    state: 'running' as const,
+    pid: 10,
+    startedAt: now,
+    endedAt: null,
+    exitCode: null,
+  };
+  const device = { id: randomUUID(), name: 'Build machine', ready: true, bg: [service] };
+  const peer = { ...device, id: randomUUID(), name: 'Development machine' };
+  const button = page.getByRole('button', { name: /打开文件面板/ });
+  const badge = button.locator('.panel-count-badge');
+  publishDevices([device, peer]);
+  await expect(badge).toHaveText('2');
+  await expect(button).toHaveAccessibleDescription('2 个后台进程');
+  publishDevices([
+    device,
+    { ...peer, bg: [{ ...service, state: 'exited', pid: null, endedAt: now, exitCode: 0 }] },
+  ]);
+  await expect(badge).toHaveText('1');
+  publishDevices([
+    { ...device, bg: [] },
+    { ...peer, bg: [] },
+  ]);
+  await expect(badge).toHaveCount(0);
+});
 
 test('a native plan expands automatically and retains its folded state across progress updates', async ({
   page,

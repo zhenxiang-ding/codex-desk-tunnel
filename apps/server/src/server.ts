@@ -202,6 +202,13 @@ export type Run = {
   >;
   // The approvals that are Claude's questions, answered or left unanswered rather than allowed or denied.
   questions: Set<string>;
+  codexQuestions?: Map<
+    string,
+    {
+      blocking: boolean;
+      reply: (allowed: boolean, answers?: Record<string, string>) => void;
+    }
+  >;
   // The approvals that are Claude's plans, which alone may be answered with a mode to carry them out in.
   plans: Set<string>;
   // Approvals and questions answered already: a second answer, from another window or computer, came late.
@@ -1081,12 +1088,60 @@ export function createProxyServer(options: ServerOptions) {
               resolve(allowed);
             });
             emit(run, { type: 'approval.requested', approvalId, toolId, reason });
-            emit(run, {
-              type: 'run.status',
-              status: 'awaiting_approval',
-              waiting: 'approval',
-              connectionId: run.connectionId,
+            codexWaiting(run);
+          }),
+        ask: (toolId, questions, blocking, lifetime) =>
+          new Promise((resolve) => {
+            if (lifetime.aborted || run.controller.signal.aborted) return resolve(undefined);
+            const approvalId = randomUUID();
+            run.codexQuestions ??= new Map();
+            const pending = run.codexQuestions;
+            const finish = (
+              allowed: boolean,
+              answers: Record<string, string> | undefined,
+              expired = false,
+            ) => {
+              if (!pending.delete(approvalId)) return;
+              lifetime.removeEventListener('abort', expire);
+              run.answered.add(approvalId);
+              emit(run, { type: 'approval.resolved', approvalId, allowed });
+              emit(run, {
+                type: 'tool.result',
+                toolId,
+                status: expired ? 'cancelled' : 'completed',
+                output: '',
+                exitCode: null,
+              });
+              codexWaiting(run);
+              resolve(answers);
+            };
+            const expire = () => finish(false, undefined, true);
+            pending.set(approvalId, {
+              blocking,
+              reply: (allowed, answers) => {
+                if (!allowed) return finish(false, undefined);
+                const result = Object.fromEntries(
+                  questions.map(({ id, question, options, isOther }) => {
+                    const picked =
+                      answers && Object.hasOwn(answers, id)
+                        ? answers[id]
+                        : answers &&
+                            questions.filter((entry) => entry.question === question).length === 1 &&
+                            Object.hasOwn(answers, question)
+                          ? answers[question]
+                          : undefined;
+                    const choice = options?.some(({ label }) => label === picked);
+                    if (!picked?.trim() || (!choice && options?.length && !isOther))
+                      throw new DomainError('question_invalid', '请为每道题提交一个可用的回答。');
+                    return [id, choice ? picked : picked.trim()];
+                  }),
+                );
+                finish(true, result);
+              },
             });
+            lifetime.addEventListener('abort', expire, { once: true });
+            emit(run, { type: 'approval.requested', approvalId, toolId });
+            codexWaiting(run);
           }),
       });
       if (!received && status === 'cancelled')
@@ -2335,6 +2390,8 @@ export function createProxyServer(options: ServerOptions) {
       );
       return;
     }
+    const question = run.codexQuestions?.get(command.approvalId);
+    if (question) return question.reply(command.allowed, command.answers);
     if (options.claude) {
       // A question the user declines is one they skipped.
       const skipped = !command.allowed && run.questions.has(command.approvalId);
@@ -2379,8 +2436,23 @@ export function createProxyServer(options: ServerOptions) {
     run.approvals.delete(approvalId);
     run.answered.add(approvalId);
     decide(allowed, answers, unanswered, plan);
-    if (!run.approvals.size) emit(run, { type: 'run.status', status: 'running', connectionId });
+    if (codexAccount) codexWaiting(run, connectionId);
+    else if (!run.approvals.size)
+      emit(run, { type: 'run.status', status: 'running', connectionId });
     return true;
+  }
+
+  function codexWaiting(run: Run, connectionId = run.connectionId) {
+    if (run.controller.signal.aborted || runs.get(run.sessionId) !== run) return;
+    const waiting = run.approvals.size
+      ? 'approval'
+      : [...(run.codexQuestions?.values() ?? [])].some((question) => question.blocking)
+        ? 'question'
+        : undefined;
+    const status = waiting ? 'awaiting_approval' : 'running';
+    const previous = store.get(run.sessionId).session.activeRun;
+    if (previous?.status !== status || previous.waiting !== waiting)
+      emit(run, { type: 'run.status', status, waiting, connectionId });
   }
 
   // Resolves to the session ID carried in the response frame; account and usage commands have none.
